@@ -1,0 +1,287 @@
+package router
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// runConsole is the sole owner of links, reservations, and the FIFO prompt queue.
+// Socket workers report events through channels; they do not mutate these values.
+func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult) {
+	commandChan := make(chan string)
+	go readCommands(input, commandChan)
+
+	var pending *PendingAttach
+	var waiting []PendingAttach
+
+	for {
+		var expired <-chan time.Time
+		if pending != nil {
+			expired = pending.Expired
+		}
+		select {
+		case <-expired:
+			fmt.Println("Attach request expired")
+			pending.Answer <- false
+			pending, waiting = activateNext(waiting)
+		case request := <-attachRequests:
+			if pending == nil {
+				pending = &request
+				fmt.Printf("%s wants to attach. Accept? (Y/N)\n", request.Request.Sender.SimulatedIP)
+			} else {
+				waiting = append(waiting, request)
+				fmt.Printf("Queued attach request from %s\n", request.Request.Sender.SimulatedIP)
+			}
+		case result := <-attachResults:
+			handleAttachResult(r, result)
+		case event := <-helloEvent:
+			handleHelloEvent(r, event)
+
+		case result := <-handshakeResults:
+			handleHandshakeResult(r, result)
+		case input, ok := <-commandChan:
+			if !ok {
+				return
+			}
+			parts := strings.Fields(input)
+			if len(parts) == 0 {
+				continue
+			}
+			switch strings.ToUpper(parts[0]) {
+			case "Y", "N":
+				if pending == nil {
+					fmt.Println("You need to attach first")
+					continue
+				}
+				if time.Now().After(pending.Deadline) {
+					pending.Answer <- false
+					pending, waiting = activateNext(waiting)
+					continue
+				}
+				accepted := false
+				if strings.EqualFold(parts[0], "Y") {
+					accepted = acceptIncomingAttach(r, pending.Request)
+				}
+				pending.Answer <- accepted
+				pending, waiting = activateNext(waiting)
+			case "ATTACH":
+				neighbor, slot, err := prepareAttach(r, parts)
+				if err != nil {
+					fmt.Println(err)
+					continue
+				}
+				// Reserve before launching, so another command cannot claim the slot.
+				r.PendingLinks[slot] = &neighbor
+				go attachNeighbor(r.config, neighbor, attachResults)
+			case "START":
+				for _, link := range r.Links {
+					if link != nil && link.State == LinkStateAttached && link.HandshakeInProgress == false {
+						link.HandshakeInProgress = true
+						fmt.Println("Starting handshake with", link.SimulatedIP)
+						go startHandshake(r.config, *link, helloEvent, handshakeResults)
+					}
+				}
+			case "NEIGHBORS":
+				printNeighbors(r)
+			case "EXIT":
+				return
+			default:
+				fmt.Println("Unknown command:", parts[0])
+			}
+		}
+	}
+}
+
+// One scanner reads stdin. Closing this channel makes EOF leave runConsole.
+func readCommands(input io.Reader, commands chan string) {
+	scanner := bufio.NewScanner(input)
+	for scanner.Scan() {
+		commands <- scanner.Text()
+	}
+	if err := scanner.Err(); err != nil {
+		fmt.Println(err)
+	}
+	close(commands)
+}
+
+// prepareAttach checks the command and returns a candidate and its available
+// slot. The caller owns the actual reservation. The original check order is retained.
+func prepareAttach(r *Router, parts []string) (Link, int, error) {
+	var neighbor Link
+	if len(parts) != 5 {
+		return neighbor, -1, fmt.Errorf("usage: attach <process_ip> <process_port> <simulated_ip> <weight>")
+	}
+	processPort, err := strconv.Atoi(parts[2])
+	if err != nil {
+		return neighbor, -1, fmt.Errorf("Error parsing process port: %w", err)
+	}
+	if processPort < 1 || processPort > 65535 {
+		return neighbor, -1, fmt.Errorf("Invalid process port: %d", processPort)
+	}
+	neighbor = Link{ProcessIP: parts[1], ProcessPort: processPort, SimulatedIP: parts[3]}
+	if hasDuplicateLink(r.Links, neighbor) || hasDuplicateLink(r.PendingLinks, neighbor) {
+		return neighbor, -1, fmt.Errorf("Router already attached")
+	}
+	weight, err := strconv.Atoi(parts[4])
+	if err != nil {
+		return neighbor, -1, fmt.Errorf("Error parsing weight: %w", err)
+	}
+	neighbor.Weight = weight
+	if net.ParseIP(neighbor.SimulatedIP) == nil {
+		return neighbor, -1, fmt.Errorf("Invalid simulated IP: %s", neighbor.SimulatedIP)
+	}
+	if net.ParseIP(neighbor.ProcessIP) == nil {
+		return neighbor, -1, fmt.Errorf("Invalid process IP: %s", neighbor.ProcessIP)
+	}
+	slot := r.NextAvailablePort()
+	if slot == -1 {
+		return neighbor, -1, fmt.Errorf("Router has 4 connections already established")
+	}
+	if r.config.SimulatedIP == neighbor.SimulatedIP ||
+		(r.config.ProcessIP == neighbor.ProcessIP && r.config.ProcessPort == neighbor.ProcessPort) {
+		return neighbor, -1, fmt.Errorf("Can't attach to your own router")
+	}
+	return neighbor, slot, nil
+}
+
+func acceptIncomingAttach(r *Router, request AttachHelloRequest) bool {
+	slot := r.NextAvailablePort()
+	if slot == -1 {
+		fmt.Println("Router has 4 connections already established")
+		return false
+	}
+	neighbor := Link{
+		ProcessIP: request.Sender.ProcessIP, ProcessPort: request.Sender.ProcessPort,
+		SimulatedIP: request.Sender.SimulatedIP, Weight: request.Weight,
+		State: LinkStateAttached,
+	}
+	if hasDuplicateLink(r.Links, neighbor) {
+		fmt.Println("Router already attached")
+		return false
+	}
+	r.Links[slot] = &neighbor
+	return true
+}
+
+// Release the reservation for every outcome before any early return.
+func handleAttachResult(r *Router, result AttachResult) {
+	if result.Incoming {
+		for i, link := range r.Links {
+			if link != nil && link.State == LinkStateAttached && link.SimulatedIP == result.Neighbor.SimulatedIP && link.ProcessIP == result.Neighbor.ProcessIP && link.ProcessPort == result.Neighbor.ProcessPort {
+				r.Links[i] = nil
+				break
+			}
+		}
+		fmt.Println("Incoming attach failed:", result.Err)
+		return
+	}
+	r.releasePendingLink(result.Neighbor)
+	if result.Err != nil {
+		fmt.Printf("error: %v, simulatedIP: %s\n", result.Err, result.Neighbor.SimulatedIP)
+		return
+	}
+	if !result.Accepted {
+		fmt.Printf("%s is not accepted\n", result.Neighbor.SimulatedIP)
+		return
+	}
+	if hasDuplicateLink(r.Links, result.Neighbor) {
+		fmt.Printf("%s is already duplicated\n", result.Neighbor.SimulatedIP)
+		return
+	}
+	slot := r.NextAvailablePort()
+	if slot == -1 {
+		fmt.Println("Router has 4 connections already established")
+		return
+	}
+	result.Neighbor.State = LinkStateAttached
+	r.Links[slot] = &result.Neighbor
+	fmt.Println("Accepted")
+}
+
+// This helper runs synchronously in the owner loop, not in a network worker.
+func handleHelloEvent(r *Router, event HelloEvent) {
+	var targetState LinkState
+	switch event.Message.Phase {
+	case HelloPhaseStartInitial:
+		targetState = LinkStateInit
+	case HelloPhaseStartReply, HelloPhaseStartFinal:
+		targetState = LinkStateTwoWay
+	default:
+		event.Done <- HelloDecision{}
+		return
+	}
+	decision := HelloDecision{}
+	for _, link := range r.Links {
+		if link != nil && link.SimulatedIP == event.Message.Sender.SimulatedIP && link.ProcessIP == event.Message.Sender.ProcessIP && link.ProcessPort == event.Message.Sender.ProcessPort {
+			decision.PreviousState = link.State
+			if event.Message.Phase == HelloPhaseStartInitial {
+				if link.HandshakeInProgress {
+					break
+				}
+				link.HandshakeInProgress = true
+				if link.State == LinkStateTwoWay {
+					decision.Accepted = true
+					break
+				}
+			}
+			fmt.Printf("%s: %s -> %s\n", link.SimulatedIP, link.State, targetState)
+			link.State = targetState
+			decision.Accepted = true
+			break
+		}
+	}
+	event.Done <- decision
+}
+
+func printNeighbors(r *Router) {
+	var neighbors []string
+	for _, link := range r.Links {
+		if link != nil && link.State == LinkStateTwoWay {
+			neighbors = append(neighbors, link.SimulatedIP)
+		}
+	}
+	if len(neighbors) > 0 {
+		for _, neighbor := range neighbors {
+			fmt.Println(neighbor)
+		}
+	} else {
+		fmt.Println("Neighbours not found")
+	}
+}
+
+// Pop the oldest waiting request and display only that request's prompt.
+func activateNext(waiting []PendingAttach) (*PendingAttach, []PendingAttach) {
+	if len(waiting) == 0 {
+		return nil, waiting
+	}
+	next := waiting[0]
+	waiting = waiting[1:]
+	if time.Now().After(next.Deadline) {
+		next.Answer <- false
+		return activateNext(waiting)
+	}
+	fmt.Printf("%s wants to attach. Accept? (Y/N)\n", next.Request.Sender.SimulatedIP)
+	return &next, waiting
+}
+
+// Completion releases the per-peer busy flag and rolls back a failed exchange.
+func handleHandshakeResult(r *Router, result HandshakeResult) {
+	for _, link := range r.Links {
+		if link != nil && link.SimulatedIP == result.Neighbor.SimulatedIP && link.ProcessIP == result.Neighbor.ProcessIP && link.ProcessPort == result.Neighbor.ProcessPort {
+			link.HandshakeInProgress = false
+			if result.Err != nil {
+				link.State = result.Neighbor.State
+			}
+			break
+		}
+	}
+	fmt.Printf("Handshake results from %s\n", result.Neighbor.SimulatedIP)
+	if result.Err != nil {
+		fmt.Println("Handshake failed:", result.Err)
+	}
+}

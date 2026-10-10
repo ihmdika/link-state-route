@@ -1,0 +1,59 @@
+package router
+
+type LinkState string
+
+const (
+	// ATTACHED is an accepted link before HELLO; neighbors lists only TWO_WAY links.
+	LinkStateAttached LinkState = "ATTACHED"
+	LinkStateInit     LinkState = "INIT"
+	LinkStateTwoWay   LinkState = "TWO_WAY"
+)
+
+type Link struct {
+	ProcessIP           string
+	ProcessPort         int
+	SimulatedIP         string
+	Weight              int
+	State               LinkState
+	HandshakeInProgress bool
+}
+
+// Only runConsole and the helpers it calls synchronously change these arrays.
+// PendingLinks reserves the same four slots as Links; it adds no extra capacity.
+type Router struct {
+	config       RouterConfig
+	Links        [4]*Link
+	PendingLinks [4]*Link
+}
+
+// NextAvailablePort returns a local slot index, not a TCP port number.
+func (router *Router) NextAvailablePort() int {
+	for i := range router.Links {
+		if router.Links[i] == nil && router.PendingLinks[i] == nil {
+			return i
+		}
+	}
+	return -1
+}
+
+// A duplicate has the same simulated identity OR the same complete TCP endpoint.
+func hasDuplicateLink(links [4]*Link, neighbor Link) bool {
+	for _, link := range links {
+		if link != nil && (link.SimulatedIP == neighbor.SimulatedIP ||
+			(link.ProcessIP == neighbor.ProcessIP && link.ProcessPort == neighbor.ProcessPort)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Result cleanup must match the exact outgoing attempt, using all three fields.
+func (r *Router) releasePendingLink(neighbor Link) {
+	for i, link := range r.PendingLinks {
+		if link != nil && link.SimulatedIP == neighbor.SimulatedIP &&
+			link.ProcessIP == neighbor.ProcessIP && link.ProcessPort == neighbor.ProcessPort {
+			r.PendingLinks[i] = nil
+			return
+		}
+	}
+}
