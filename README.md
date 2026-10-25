@@ -1,7 +1,7 @@
 # Link State Router
 
 Go implementation of `attach`, `start` with HELLO and LSDB synchronization,
-and `neighbors`.
+`neighbors`, and weighted shortest paths with `detect`.
 Requires Go 1.27.1 or newer; uses only the standard library.
 
 ## Run
@@ -20,6 +20,10 @@ After HELLO succeeds, each router advertises its established links and exchanges
 its link-state database with TWO_WAY peers. Newer advertisements propagate;
 equal or older versions are ignored. `LSDB updated` lines show accepted versions.
 Running `start` again resends the database without increasing its versions.
+
+Run `detect 192.168.1.100` on R1 to print the lowest-cost path. Each hop shows
+its link weight, for example `Path found: 192.168.1.1 -> (2) 192.168.1.100`.
+Unknown or unreachable destinations print `Path not found`.
 
 Config files define the real `process_ip`/`process_port` and logical
 `simulated_ip`. Each router needs a unique endpoint and simulated IP.

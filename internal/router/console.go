@@ -95,6 +95,16 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 				r.broadcastLSDB("")
 			case "NEIGHBORS":
 				printNeighbors(r)
+			case "DETECT":
+				if len(parts) != 2 {
+					fmt.Println("usage: detect <simulated_ip>")
+					continue
+				}
+				if net.ParseIP(parts[1]) == nil {
+					fmt.Println("Invalid simulated IP:", parts[1])
+					continue
+				}
+				fmt.Println(r.detect(parts[1]))
 			case "EXIT":
 				return
 			default:
