@@ -42,20 +42,20 @@ type AttachResult struct {
 	Err      error
 }
 
-func acceptConnections(listener net.Listener, localConfig RouterConfig, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult) {
+func acceptConnections(listener net.Listener, localConfig RouterConfig, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			log.Printf("Failed to accept connection: %v", err)
 			return
 		}
-		go handleConnection(conn, attachRequests, helloEvent, localConfig, attachResults, handshakeResults)
+		go handleConnection(conn, attachRequests, helloEvent, localConfig, attachResults, handshakeResults, lsaUpdates)
 	}
 }
 
 // Each connection has one handler and one buffered reader. JSON packets end
 // with a newline. A handler waits on its own channels without blocking the console.
-func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEvent chan HelloEvent, localConfig RouterConfig, attachResults chan AttachResult, handshakeResults chan HandshakeResult) {
+func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEvent chan HelloEvent, localConfig RouterConfig, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate) {
 	defer conn.Close()
 	err := conn.SetReadDeadline(time.Now().Add(NetworkTimeout))
 	if err != nil {
@@ -76,6 +76,15 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 		return
 	}
 
+	if message.Type == MessageTypeLSAUpdate {
+		var update LSAUpdate
+		if err := json.Unmarshal([]byte(line), &update); err != nil {
+			log.Println("Error parsing LSAUPDATE:", err)
+			return
+		}
+		lsaUpdates <- update
+		return
+	}
 	if message.Type != MessageTypeHello {
 		log.Println("Invalid type:", message.Type)
 		return
@@ -84,7 +93,7 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 	switch message.Phase {
 	case HelloPhaseAttachRequest:
 
-		if message.TargetSimulatedIP != localConfig.SimulatedIP ||
+		if message.TargetSimulatedIP != localConfig.SimulatedIP || message.Weight < 0 ||
 			message.Sender.ProcessPort < 1 || message.Sender.ProcessPort > 65535 ||
 			net.ParseIP(message.Sender.SimulatedIP) == nil || net.ParseIP(message.Sender.ProcessIP) == nil ||
 			message.Sender.SimulatedIP == localConfig.SimulatedIP ||

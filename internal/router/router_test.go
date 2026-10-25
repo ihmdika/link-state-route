@@ -111,7 +111,10 @@ func TestIncomingAttachWriteFailureIsReportedAndRemoved(t *testing.T) {
 	cfg := RouterConfig{ProcessIP: "127.0.0.1", ProcessPort: 50001, SimulatedIP: "192.168.1.1"}
 	sender := RouterConfig{ProcessIP: "127.0.0.1", ProcessPort: 50002, SimulatedIP: "192.168.1.2"}
 	finished := make(chan struct{})
-	go func() { handleConnection(server, requests, events, cfg, results, handshakes); close(finished) }()
+	go func() {
+		handleConnection(server, requests, events, cfg, results, handshakes, make(chan LSAUpdate))
+		close(finished)
+	}()
 	if err := json.NewEncoder(client).Encode(AttachHelloRequest{Type: MessageTypeHello, Phase: HelloPhaseAttachRequest, Sender: sender, TargetSimulatedIP: cfg.SimulatedIP, Weight: 2}); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +176,7 @@ func TestExpiredActiveAttachReleasesPrompt(t *testing.T) {
 	answer := make(chan bool, 1)
 	finished := make(chan struct{})
 	go func() {
-		runConsole(&Router{}, input, requests, make(chan HelloEvent), make(chan AttachResult), make(chan HandshakeResult))
+		runConsole(&Router{}, input, requests, make(chan HelloEvent), make(chan AttachResult), make(chan HandshakeResult), make(chan LSAUpdate))
 		close(finished)
 	}()
 	requests <- PendingAttach{Answer: answer, Expired: expired, Deadline: time.Now().Add(-time.Second)}

@@ -33,9 +33,10 @@ func Run(configPath string, input io.Reader) error {
 	helloEvent := make(chan HelloEvent)
 	attachResults := make(chan AttachResult)
 	handshakeResults := make(chan HandshakeResult)
+	lsaUpdates := make(chan LSAUpdate)
 
 	// Workers handle sockets; runConsole owns all mutable router state.
-	go acceptConnections(listener, cfg, attachRequests, helloEvent, attachResults, handshakeResults)
-	runConsole(r, input, attachRequests, helloEvent, attachResults, handshakeResults)
+	go acceptConnections(listener, cfg, attachRequests, helloEvent, attachResults, handshakeResults, lsaUpdates)
+	runConsole(r, input, attachRequests, helloEvent, attachResults, handshakeResults, lsaUpdates)
 	return nil
 }

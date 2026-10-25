@@ -12,7 +12,7 @@ import (
 
 // runConsole is the sole owner of links, reservations, and the FIFO prompt queue.
 // Socket workers report events through channels; they do not mutate these values.
-func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult) {
+func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate) {
 	commandChan := make(chan string)
 	go readCommands(input, commandChan)
 
@@ -43,7 +43,13 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 			handleHelloEvent(r, event)
 
 		case result := <-handshakeResults:
-			handleHandshakeResult(r, result)
+			if handleHandshakeResult(r, result) {
+				r.broadcastLSDB("")
+			}
+		case update := <-lsaUpdates:
+			if r.mergeLSAUpdate(update) {
+				r.broadcastLSDB(update.Sender.SimulatedIP)
+			}
 		case input, ok := <-commandChan:
 			if !ok {
 				return
@@ -86,6 +92,7 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 						go startHandshake(r.config, *link, helloEvent, handshakeResults)
 					}
 				}
+				r.broadcastLSDB("")
 			case "NEIGHBORS":
 				printNeighbors(r)
 			case "EXIT":
@@ -130,6 +137,9 @@ func prepareAttach(r *Router, parts []string) (Link, int, error) {
 	weight, err := strconv.Atoi(parts[4])
 	if err != nil {
 		return neighbor, -1, fmt.Errorf("Error parsing weight: %w", err)
+	}
+	if weight < 0 {
+		return neighbor, -1, fmt.Errorf("Invalid link weight: %d", weight)
 	}
 	neighbor.Weight = weight
 	if net.ParseIP(neighbor.SimulatedIP) == nil {
@@ -270,12 +280,16 @@ func activateNext(waiting []PendingAttach) (*PendingAttach, []PendingAttach) {
 }
 
 // Completion releases the per-peer busy flag and rolls back a failed exchange.
-func handleHandshakeResult(r *Router, result HandshakeResult) {
-	for _, link := range r.Links {
+func handleHandshakeResult(r *Router, result HandshakeResult) bool {
+	succeeded := false
+	for port, link := range r.Links {
 		if link != nil && link.SimulatedIP == result.Neighbor.SimulatedIP && link.ProcessIP == result.Neighbor.ProcessIP && link.ProcessPort == result.Neighbor.ProcessPort {
 			link.HandshakeInProgress = false
 			if result.Err != nil {
 				link.State = result.Neighbor.State
+			} else if link.State == LinkStateTwoWay {
+				r.advertiseLink(port)
+				succeeded = true
 			}
 			break
 		}
@@ -284,4 +298,5 @@ func handleHandshakeResult(r *Router, result HandshakeResult) {
 	if result.Err != nil {
 		fmt.Println("Handshake failed:", result.Err)
 	}
+	return succeeded
 }
