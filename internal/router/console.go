@@ -8,11 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // runConsole is the sole owner of links, reservations, and the FIFO prompt queue.
 // Socket workers report events through channels; they do not mutate these values.
-func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate) {
+func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage) {
 	commandChan := make(chan string)
 	go readCommands(input, commandChan)
 
@@ -50,6 +51,8 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 			if r.mergeLSAUpdate(update) {
 				r.broadcastLSDB(update.Sender.SimulatedIP)
 			}
+		case message := <-appMessages:
+			r.receiveAppMessage(message)
 		case input, ok := <-commandChan:
 			if !ok {
 				return
@@ -105,6 +108,22 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 					continue
 				}
 				fmt.Println(r.detect(parts[1]))
+			case "SEND":
+				if len(parts) < 3 {
+					fmt.Println("usage: send <simulated_ip> <message>")
+					continue
+				}
+				if net.ParseIP(parts[1]) == nil {
+					fmt.Println("Invalid simulated IP:", parts[1])
+					continue
+				}
+				// Keep the original payload spacing after the destination.
+				_, payload, _ := strings.Cut(input, parts[1])
+				payload = strings.TrimLeftFunc(payload, unicode.IsSpace)
+				r.routeAppMessage(AppMessage{
+					Type: MessageTypeApp, Sender: r.config, SourceIP: r.config.SimulatedIP,
+					DestinationIP: parts[1], Message: payload, HopsLeft: len(r.LSDB),
+				})
 			case "EXIT":
 				return
 			default:

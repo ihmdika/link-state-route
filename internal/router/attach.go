@@ -42,20 +42,20 @@ type AttachResult struct {
 	Err      error
 }
 
-func acceptConnections(listener net.Listener, localConfig RouterConfig, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate) {
+func acceptConnections(listener net.Listener, localConfig RouterConfig, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			log.Printf("Failed to accept connection: %v", err)
 			return
 		}
-		go handleConnection(conn, attachRequests, helloEvent, localConfig, attachResults, handshakeResults, lsaUpdates)
+		go handleConnection(conn, attachRequests, helloEvent, localConfig, attachResults, handshakeResults, lsaUpdates, appMessages)
 	}
 }
 
 // Each connection has one handler and one buffered reader. JSON packets end
 // with a newline. A handler waits on its own channels without blocking the console.
-func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEvent chan HelloEvent, localConfig RouterConfig, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate) {
+func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEvent chan HelloEvent, localConfig RouterConfig, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage) {
 	defer conn.Close()
 	err := conn.SetReadDeadline(time.Now().Add(NetworkTimeout))
 	if err != nil {
@@ -83,6 +83,15 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 			return
 		}
 		lsaUpdates <- update
+		return
+	}
+	if message.Type == MessageTypeApp {
+		var application AppMessage
+		if err := json.Unmarshal([]byte(line), &application); err != nil {
+			log.Println("Invalid APP_MESSAGE")
+			return
+		}
+		appMessages <- application
 		return
 	}
 	if message.Type != MessageTypeHello {

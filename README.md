@@ -1,7 +1,7 @@
 # Link State Router
 
 Go implementation of `attach`, `start` with HELLO and LSDB synchronization,
-`neighbors`, and weighted shortest paths with `detect`.
+`neighbors`, weighted shortest paths with `detect`, and message forwarding with `send`.
 Requires Go 1.27.1 or newer; uses only the standard library.
 
 ## Run
@@ -24,6 +24,14 @@ Running `start` again resends the database without increasing its versions.
 Run `detect 192.168.1.100` on R1 to print the lowest-cost path. Each hop shows
 its link weight, for example `Path found: 192.168.1.1 -> (2) 192.168.1.100`.
 Unknown or unreachable destinations print `Path not found`.
+
+Use `send 192.168.1.100 Hi Router 2` to send a message along the current
+shortest path. The destination prints the message. Intermediate routers print
+only the original source, destination, and next hop. Internal/trailing message
+spacing is preserved; whitespace separating the destination from the message is skipped.
+Self-destinations are delivered locally. Messages have a hop budget to prevent
+endless forwarding while routers disagree; TCP send errors are reported without
+printing the payload. There is no delivery acknowledgement or automatic retry.
 
 Config files define the real `process_ip`/`process_port` and logical
 `simulated_ip`. Each router needs a unique endpoint and simulated IP.

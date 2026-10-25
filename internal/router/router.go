@@ -41,6 +41,17 @@ func newRouter(cfg RouterConfig) *Router {
 	}
 }
 
+func (r *Router) canReceiveFrom(sender RouterConfig) bool {
+	for _, link := range r.Links {
+		if link != nil && link.SimulatedIP == sender.SimulatedIP &&
+			link.ProcessIP == sender.ProcessIP && link.ProcessPort == sender.ProcessPort {
+			// A new connection can deliver a packet before the final HELLO event.
+			return link.State == LinkStateTwoWay || (link.State == LinkStateInit && link.HandshakeInProgress)
+		}
+	}
+	return false
+}
+
 // NextAvailablePort returns a local slot index, not a TCP port number.
 func (router *Router) NextAvailablePort() int {
 	for i := range router.Links {

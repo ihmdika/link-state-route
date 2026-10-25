@@ -44,16 +44,7 @@ func validLSA(lsa LSA) bool {
 }
 
 func (r *Router) mergeLSAUpdate(update LSAUpdate) bool {
-	knownPeer := false
-	for _, link := range r.Links {
-		if link != nil && link.SimulatedIP == update.Sender.SimulatedIP &&
-			link.ProcessIP == update.Sender.ProcessIP && link.ProcessPort == update.Sender.ProcessPort {
-			// A new connection can deliver the update before the final HELLO event.
-			knownPeer = link.State == LinkStateTwoWay || (link.State == LinkStateInit && link.HandshakeInProgress)
-			break
-		}
-	}
-	if !knownPeer || update.Type != MessageTypeLSAUpdate || len(update.LSAs) == 0 {
+	if !r.canReceiveFrom(update.Sender) || update.Type != MessageTypeLSAUpdate || len(update.LSAs) == 0 {
 		fmt.Println("Rejected LSAUPDATE from", update.Sender.SimulatedIP)
 		return false
 	}
