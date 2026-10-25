@@ -14,7 +14,7 @@ func Run(configPath string, input io.Reader) error {
 	if err != nil {
 		return err
 	}
-	r := &Router{config: cfg}
+	r := newRouter(cfg)
 
 	fmt.Println("========================================")
 	fmt.Printf("Process IP: %s\n", cfg.ProcessIP)

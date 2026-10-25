@@ -18,12 +18,27 @@ type Link struct {
 	HandshakeInProgress bool
 }
 
-// Only runConsole and the helpers it calls synchronously change these arrays.
+// After initialization, only runConsole and its synchronous helpers change router state.
 // PendingLinks reserves the same four slots as Links; it adds no extra capacity.
 type Router struct {
 	config       RouterConfig
 	Links        [4]*Link
 	PendingLinks [4]*Link
+	LSDB         map[string]LSA
+}
+
+func newRouter(cfg RouterConfig) *Router {
+	self := LSA{
+		LinkStateID: cfg.SimulatedIP,
+		SeqNumber:   0,
+		Links: []LinkDescription{
+			{LinkID: cfg.SimulatedIP, PortNum: -1, Weight: 0},
+		},
+	}
+	return &Router{
+		config: cfg,
+		LSDB:   map[string]LSA{cfg.SimulatedIP: self},
+	}
 }
 
 // NextAvailablePort returns a local slot index, not a TCP port number.
