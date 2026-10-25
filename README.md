@@ -33,6 +33,12 @@ Self-destinations are delivered locally. Messages have a hop budget to prevent
 endless forwarding while routers disagree; TCP send errors are reported without
 printing the payload. There is no delivery acknowledgement or automatic retry.
 
+Run `stats` to print sent/received network-message totals since startup for
+HELLO, LSAUPDATE, APP_MESSAGE, and ATTACH_RESPONSE (the existing attach reply).
+Successful packet writes count as sent. Recognizable received packets count
+even if later rejected or discarded as stale. Local self-delivery creates no
+network messages, and reading stats does not reset the counters.
+
 Config files define the real `process_ip`/`process_port` and logical
 `simulated_ip`. Each router needs a unique endpoint and simulated IP.
 

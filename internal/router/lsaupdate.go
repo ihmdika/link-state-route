@@ -84,13 +84,13 @@ func (r *Router) broadcastLSDB(except string) {
 	data = append(data, '\n')
 	for _, link := range r.Links {
 		if link != nil && link.State == LinkStateTwoWay && link.SimulatedIP != except {
-			go sendLSAUpdate(*link, data)
+			go sendLSAUpdate(*link, data, &r.stats)
 		}
 	}
 }
 
 // shortcut: failed sends retry on start; add acknowledgements/retries for failure recovery.
-func sendLSAUpdate(neighbor Link, data []byte) {
+func sendLSAUpdate(neighbor Link, data []byte, stats *messageStats) {
 	addr := net.JoinHostPort(neighbor.ProcessIP, strconv.Itoa(neighbor.ProcessPort))
 	conn, err := net.DialTimeout("tcp", addr, NetworkTimeout)
 	if err != nil {
@@ -103,5 +103,7 @@ func sendLSAUpdate(neighbor Link, data []byte) {
 	}
 	if err != nil {
 		fmt.Printf("LSAUPDATE to %s failed: %v\n", neighbor.SimulatedIP, err)
+	} else {
+		stats.sent(MessageTypeLSAUpdate)
 	}
 }

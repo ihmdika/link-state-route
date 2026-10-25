@@ -86,18 +86,24 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 				}
 				// Reserve before launching, so another command cannot claim the slot.
 				r.PendingLinks[slot] = &neighbor
-				go attachNeighbor(r.config, neighbor, attachResults)
+				go attachNeighbor(r.config, neighbor, attachResults, &r.stats)
 			case "START":
 				for _, link := range r.Links {
 					if link != nil && link.State == LinkStateAttached && link.HandshakeInProgress == false {
 						link.HandshakeInProgress = true
 						fmt.Println("Starting handshake with", link.SimulatedIP)
-						go startHandshake(r.config, *link, helloEvent, handshakeResults)
+						go startHandshake(r.config, *link, helloEvent, handshakeResults, &r.stats)
 					}
 				}
 				r.broadcastLSDB("")
 			case "NEIGHBORS":
 				printNeighbors(r)
+			case "STATS":
+				if len(parts) != 1 {
+					fmt.Println("usage: stats")
+					continue
+				}
+				r.printStats()
 			case "DETECT":
 				if len(parts) != 2 {
 					fmt.Println("usage: detect <simulated_ip>")

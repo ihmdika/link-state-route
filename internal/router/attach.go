@@ -42,20 +42,20 @@ type AttachResult struct {
 	Err      error
 }
 
-func acceptConnections(listener net.Listener, localConfig RouterConfig, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage) {
+func acceptConnections(listener net.Listener, localConfig RouterConfig, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage, stats *messageStats) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			log.Printf("Failed to accept connection: %v", err)
 			return
 		}
-		go handleConnection(conn, attachRequests, helloEvent, localConfig, attachResults, handshakeResults, lsaUpdates, appMessages)
+		go handleConnection(conn, attachRequests, helloEvent, localConfig, attachResults, handshakeResults, lsaUpdates, appMessages, stats)
 	}
 }
 
 // Each connection has one handler and one buffered reader. JSON packets end
 // with a newline. A handler waits on its own channels without blocking the console.
-func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEvent chan HelloEvent, localConfig RouterConfig, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage) {
+func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEvent chan HelloEvent, localConfig RouterConfig, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage, stats *messageStats) {
 	defer conn.Close()
 	err := conn.SetReadDeadline(time.Now().Add(NetworkTimeout))
 	if err != nil {
@@ -69,6 +69,7 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 		return
 	}
 
+	stats.receivedJSON([]byte(line), "")
 	var message AttachHelloRequest
 	err = json.Unmarshal([]byte(line), &message)
 	if err != nil {
@@ -120,6 +121,7 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 				log.Println("Error encoding response:", err)
 				return
 			}
+			stats.sent(MessageTypeAttachResponse)
 			fmt.Println("Invalid attach request")
 			return
 		}
@@ -154,6 +156,7 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 			fmt.Println("Error encoding json:", err)
 			return
 		}
+		stats.sent(MessageTypeAttachResponse)
 
 		if !response.Accepted {
 			fmt.Println("Not accepted")
@@ -192,6 +195,7 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 			fmt.Println("Error encoding json:", err)
 			return
 		}
+		stats.sent(MessageTypeHello)
 
 		var finalLine string
 		finalLine, err = reader.ReadString('\n')
@@ -199,6 +203,7 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 			log.Println("Error reading line:", err)
 			return
 		}
+		stats.receivedJSON([]byte(finalLine), "")
 		var finalMessage AttachHelloRequest
 		err = json.Unmarshal([]byte(finalLine), &finalMessage)
 		if err != nil {
@@ -229,7 +234,7 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 
 // attachNeighbor receives copies of config and neighbor. It never edits Router;
 // every outcome is reported to runConsole, which releases the reserved slot.
-func attachNeighbor(localConfig RouterConfig, neighbour Link, results chan AttachResult) {
+func attachNeighbor(localConfig RouterConfig, neighbour Link, results chan AttachResult, stats *messageStats) {
 	addr := net.JoinHostPort(neighbour.ProcessIP, strconv.Itoa(neighbour.ProcessPort))
 	conn, err := net.DialTimeout("tcp", addr, NetworkTimeout)
 	if err != nil {
@@ -268,12 +273,18 @@ func attachNeighbor(localConfig RouterConfig, neighbour Link, results chan Attac
 		return
 	}
 
+	stats.sent(MessageTypeHello)
 	if err = conn.SetReadDeadline(time.Now().Add(AttachDecisionTimeout + NetworkTimeout)); err != nil {
 		results <- AttachResult{Neighbor: neighbour, Err: err}
 		return
 	}
 	var response AttachHelloResponse
-	err = json.NewDecoder(conn).Decode(&response)
+	var data json.RawMessage
+	err = json.NewDecoder(conn).Decode(&data)
+	if err == nil {
+		stats.receivedJSON(data, MessageTypeAttachResponse)
+		err = json.Unmarshal(data, &response)
+	}
 	if err != nil {
 		results <- AttachResult{
 			Neighbor: neighbour,

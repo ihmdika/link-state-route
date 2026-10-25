@@ -41,7 +41,7 @@ type HandshakeResult struct {
 
 // The initiator sends INITIAL, validates REPLY, asks runConsole for TWO_WAY,
 // then sends FINAL on the same TCP connection. The receiver lives in handleConnection.
-func startHandshake(localConfig RouterConfig, neighbor Link, helloEvent chan HelloEvent, handshakeResults chan HandshakeResult) {
+func startHandshake(localConfig RouterConfig, neighbor Link, helloEvent chan HelloEvent, handshakeResults chan HandshakeResult, stats *messageStats) {
 	fmt.Println("Starting handshake")
 
 	addr := net.JoinHostPort(neighbor.ProcessIP, strconv.Itoa(neighbor.ProcessPort))
@@ -80,6 +80,7 @@ func startHandshake(localConfig RouterConfig, neighbor Link, helloEvent chan Hel
 		return
 	}
 
+	stats.sent(MessageTypeHello)
 	// read response
 	reader := bufio.NewReader(conn)
 	line, err := reader.ReadString('\n')
@@ -92,6 +93,7 @@ func startHandshake(localConfig RouterConfig, neighbor Link, helloEvent chan Hel
 		return
 	}
 
+	stats.receivedJSON([]byte(line), "")
 	var reply AttachHelloRequest
 	err = json.Unmarshal([]byte(line), &reply)
 	if err != nil {
@@ -143,6 +145,7 @@ func startHandshake(localConfig RouterConfig, neighbor Link, helloEvent chan Hel
 		return
 	}
 
+	stats.sent(MessageTypeHello)
 	handshakeResults <- HandshakeResult{
 		Neighbor: neighbor,
 		Err:      nil,

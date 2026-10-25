@@ -18,13 +18,14 @@ type Link struct {
 	HandshakeInProgress bool
 }
 
-// After initialization, only runConsole and its synchronous helpers change router state.
+// Only runConsole and its synchronous helpers change links and the LSDB.
 // PendingLinks reserves the same four slots as Links; it adds no extra capacity.
 type Router struct {
 	config       RouterConfig
 	Links        [4]*Link
 	PendingLinks [4]*Link
 	LSDB         map[string]LSA
+	stats        messageStats
 }
 
 func newRouter(cfg RouterConfig) *Router {

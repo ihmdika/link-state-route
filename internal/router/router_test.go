@@ -111,8 +111,9 @@ func TestIncomingAttachWriteFailureIsReportedAndRemoved(t *testing.T) {
 	cfg := RouterConfig{ProcessIP: "127.0.0.1", ProcessPort: 50001, SimulatedIP: "192.168.1.1"}
 	sender := RouterConfig{ProcessIP: "127.0.0.1", ProcessPort: 50002, SimulatedIP: "192.168.1.2"}
 	finished := make(chan struct{})
+	stats := &messageStats{}
 	go func() {
-		handleConnection(server, requests, events, cfg, results, handshakes, make(chan LSAUpdate), make(chan AppMessage))
+		handleConnection(server, requests, events, cfg, results, handshakes, make(chan LSAUpdate), make(chan AppMessage), stats)
 		close(finished)
 	}()
 	if err := json.NewEncoder(client).Encode(AttachHelloRequest{Type: MessageTypeHello, Phase: HelloPhaseAttachRequest, Sender: sender, TargetSimulatedIP: cfg.SimulatedIP, Weight: 2}); err != nil {
@@ -138,6 +139,9 @@ func TestIncomingAttachWriteFailureIsReportedAndRemoved(t *testing.T) {
 		t.Fatal("handler did not report failure")
 	}
 	<-finished
+	if counts := stats.snapshot(); counts[MessageTypeAttachResponse].Sent != 0 || counts[MessageTypeHello].Received != 1 {
+		t.Fatalf("failed response write counted as sent or request missed: %+v", counts)
+	}
 }
 
 func TestExpiredQueueEntryIsSkipped(t *testing.T) {

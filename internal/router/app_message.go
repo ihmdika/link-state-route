@@ -52,7 +52,7 @@ func (r *Router) routeAppMessage(message AppMessage) {
 			fmt.Println("Next hop:", link.SimulatedIP)
 			message.Sender = r.config
 			message.HopsLeft--
-			go sendAppMessage(*link, message)
+			go sendAppMessage(*link, message, &r.stats)
 			return
 		}
 	}
@@ -60,7 +60,7 @@ func (r *Router) routeAppMessage(message AppMessage) {
 }
 
 // shortcut: delivery has no acknowledgement; add one if confirmed delivery is required.
-func sendAppMessage(neighbor Link, message AppMessage) {
+func sendAppMessage(neighbor Link, message AppMessage, stats *messageStats) {
 	addr := net.JoinHostPort(neighbor.ProcessIP, strconv.Itoa(neighbor.ProcessPort))
 	conn, err := net.DialTimeout("tcp", addr, NetworkTimeout)
 	if err != nil {
@@ -73,5 +73,7 @@ func sendAppMessage(neighbor Link, message AppMessage) {
 	}
 	if err != nil {
 		fmt.Printf("APP_MESSAGE to %s failed: %v\n", neighbor.SimulatedIP, err)
+	} else {
+		stats.sent(MessageTypeApp)
 	}
 }
