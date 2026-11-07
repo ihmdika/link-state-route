@@ -2,6 +2,7 @@ package router
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"fmt"
 	"io"
@@ -17,6 +18,9 @@ import (
 func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage, peerControls chan PeerControlEvent) {
 	commandChan := make(chan string)
 	go readCommands(input, commandChan)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	controlResults := make(chan PeerControlResult)
 
 	var pending *PendingAttach
 	var waiting []PendingAttach
@@ -56,6 +60,16 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 			}
 		case event := <-peerControls:
 			event.Done <- r.handlePeerControl(event)
+		case result := <-controlResults:
+			if result.Request.Type == MessageTypeLinkDown {
+				if result.Accepted {
+					fmt.Println("Disconnect confirmed by", result.Neighbor.SimulatedIP)
+				} else {
+					fmt.Printf("Peer cleanup unconfirmed for %s: %v\n", result.Neighbor.SimulatedIP, result.Err)
+				}
+			} else {
+				r.handleWeightUpdateResult(result)
+			}
 		case message := <-appMessages:
 			r.receiveAppMessage(message)
 		case input, ok := <-commandChan:
@@ -96,6 +110,29 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 				// Reserve before launching, so another command cannot claim the slot.
 				r.PendingLinks[slot] = &neighbor
 				go attachNeighbor(r.config, neighbor, attachResults, &r.stats)
+			case "UPDATE":
+				port, weight, err := prepareUpdate(r, parts)
+				if err != nil {
+					fmt.Println(err)
+					continue
+				}
+				link := r.Links[port]
+				link.UpdateInProgress = true
+				// shortcut: conflicts and lost replies need manual retry; add recovery for unattended use.
+				r.launchPeerControl(ctx, *link, MessageTypeWeightUpdate, weight, controlResults)
+			case "DISCONNECT":
+				port, err := prepareDisconnect(r, parts)
+				if err != nil {
+					fmt.Println(err)
+					continue
+				}
+				neighbor := *r.Links[port]
+				if !r.removeLink(port) {
+					fmt.Println("Disconnect failed: invalid local link state")
+					continue
+				}
+				fmt.Printf("Disconnected port %d from %s\n", port, neighbor.SimulatedIP)
+				r.launchPeerControl(ctx, neighbor, MessageTypeLinkDown, 0, controlResults)
 			case "START":
 				r.StartRequested = true
 				if !r.StartCompleted {
@@ -294,7 +331,7 @@ func handleHelloEvent(r *Router, event HelloEvent) {
 		if link != nil && link.SimulatedIP == event.Message.Sender.SimulatedIP && link.ProcessIP == event.Message.Sender.ProcessIP && link.ProcessPort == event.Message.Sender.ProcessPort && link.AttachmentID == event.Message.AttachmentID {
 			decision.PreviousState = link.State
 			if event.Message.Phase == HelloPhaseStartInitial {
-				if link.HandshakeInProgress {
+				if link.HandshakeInProgress || link.UpdateInProgress {
 					break
 				}
 				link.HandshakeInProgress = true

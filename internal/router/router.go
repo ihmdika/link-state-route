@@ -16,6 +16,7 @@ type Link struct {
 	Weight              int
 	State               LinkState
 	HandshakeInProgress bool
+	UpdateInProgress    bool
 	AttachmentID        string
 	AutoStart           bool // Local outgoing attach intent; not part of the wire protocol.
 }

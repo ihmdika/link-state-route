@@ -88,12 +88,7 @@ func TestPeerControlRoundTripThroughOwner(t *testing.T) {
 	var sent messageStats
 	for _, kind := range []string{MessageTypeWeightUpdate, MessageTypeWeightUpdate, MessageTypeLinkDown, MessageTypeLinkDown} {
 		result := sendPeerControl(context.Background(), sender, neighbor, kind, 4, &sent)
-		if kind == MessageTypeLinkDown && result.Err != nil {
-			// Repeating a removed attachment is rejected without another mutation.
-			if result.Accepted || !strings.Contains(result.Err.Error(), "peer rejected") {
-				t.Fatalf("unexpected repeated-down result: %+v", result)
-			}
-		} else if result.Err != nil || !result.Accepted || result.Neighbor != neighbor || result.Request.Type != kind {
+		if result.Err != nil || !result.Accepted || result.Neighbor != neighbor || result.Request.Type != kind {
 			t.Fatalf("control exchange failed: %+v", result)
 		}
 	}
@@ -217,8 +212,8 @@ func TestOldAttachmentCannotAffectReplacement(t *testing.T) {
 		t.Fatal("old weight message affected replacement")
 	}
 	event.Message.Type, event.Message.Weight = MessageTypeLinkDown, nil
-	if r.handlePeerControl(event).Accepted {
-		t.Fatal("old loss message removed replacement")
+	if !r.handlePeerControl(event).Accepted || r.Links[2] != &replacement {
+		t.Fatal("old loss message was not an acknowledged no-op")
 	}
 	old.State = LinkStateAttached
 	handleHandshakeResult(r, HandshakeResult{Neighbor: old, Err: io.EOF})
@@ -345,7 +340,7 @@ func TestPeerControlLossDuringHandshake(t *testing.T) {
 			}
 			// Late success and duplicate loss must not restore the link or revise again.
 			handleHandshakeResult(r, HandshakeResult{Neighbor: *link})
-			if r.handlePeerControl(event).Accepted || r.Links[2] != nil {
+			if !r.handlePeerControl(event).Accepted || r.Links[2] != nil {
 				t.Fatal("late result or duplicate loss changed removed attachment")
 			}
 			own := r.LSDB[r.config.SimulatedIP]

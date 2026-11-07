@@ -1,6 +1,6 @@
 # Link State Router
 
-Go implementation of `attach`, dynamic `connect`, `start` with HELLO and LSDB synchronization,
+Go implementation of `attach`, dynamic `connect`, `update`, `disconnect`, `start` with HELLO and LSDB synchronization,
 `neighbors`, weighted shortest paths with `detect`, message forwarding with `send`,
 and message counters with `stats`.
 Requires Go 1.27.1 or newer; uses only the standard library.
@@ -22,6 +22,8 @@ Run `start` on R1, then `neighbors` on both. Use `exit` to stop.
 | `attach <process_ip> <process_port> <simulated_ip> <weight>` | Request a link; answer `Y` or `N` on the receiving router. |
 | `start` | Establish attached neighbors with HELLO and exchange the LSDB. |
 | `connect <process_ip> <process_port> <simulated_ip> <weight>` | After local START completes, request a link and automatically run HELLO after acceptance. |
+| `update <port> <weight>` | Change an established link's weight at both endpoints and advertise the change. Port is a local slot from 0 to 3. |
+| `disconnect <port>` | Remove the link in local slot 0-3, notify the peer, and free both slots. |
 | `neighbors` | List established TWO_WAY neighbors. |
 | `detect <simulated_ip>` | Print the lowest-cost path. |
 | `send <simulated_ip> <message>` | Forward the message along the lowest-cost path. |
@@ -34,7 +36,7 @@ equal or older versions are ignored. `LSDB updated` lines show accepted versions
 Running `start` again resends the database without increasing its versions.
 
 `START completed` means all links present when local START was requested have
-finished HELLO successfully. An empty START completes immediately. Failed
+finished HELLO successfully or have been disconnected. An empty START completes immediately. Failed
 handshakes keep initial START incomplete; run START again to retry. Incoming
 HELLO alone does not count as local START. Completion remains recorded after it
 is achieved; later attachments do not revoke it.
@@ -48,6 +50,36 @@ Rejected or failed attach requests release their reservations. If the subsequent
 HELLO fails, the link returns to ATTACHED and can be retried with START; it is
 not advertised as established. Local HELLO completion does not acknowledge
 remote processing of FINAL; this retains the existing three-message protocol.
+
+Use `update 0 12` to change the link in local slot 0 to weight 12. The peer
+changes its Link and own advertisement before acknowledging; the initiating
+router then changes its own Link and advertisement. Each changed endpoint
+increments its own sequence once and floods all established neighbors. `detect`
+and `send` use the new costs as advertisements converge. Zero is valid; equal
+weights are acknowledged without another sequence increment.
+
+Updates require an occupied, established, idle slot. While one is pending,
+further local updates, incoming weight requests, and HELLO attempts on that link
+are rejected; loss notifications still apply. Simultaneous opposite-end updates
+can reject each other; retry after completion. An explicit rejection leaves the
+initiator's weight unchanged. A lost reply reports an unconfirmed outcome: the
+peer may have applied the weight. Retry the same command to reconcile both ends;
+equal-weight retries do not duplicate revisions. There is no automatic retry.
+
+Use `disconnect 0` to remove the link in local slot 0. The console immediately
+withdraws its advertised edge, frees the slot, and floods remaining established
+neighbors. A worker notifies the peer using the removed attachment's identity;
+the peer removes its matching link and advertises its own revision. Slots can
+then be reused by attach/connect. Disconnect also works during HELLO or an
+update; delayed results and loss notifications cannot change a replacement link.
+
+`Disconnected port ...` reports local cleanup; `Disconnect confirmed by ...`
+reports the peer's acknowledgement. The worker retries once if the first
+notification fails, with a five-second limit per attempt. Repeated loss requests
+acknowledge an already-absent attachment without another LSA revision. If neither
+attempt succeeds, `Peer cleanup unconfirmed ...` reports that remote cleanup is
+unknown; local cleanup remains complete. This explicit notification does not
+detect abrupt crashes or guarantee cleanup during permanent communication loss.
 
 Run `detect 192.168.1.100` on R1 to print the lowest-cost path. Each hop shows
 its link weight, for example `Path found: 192.168.1.1 -> (2) 192.168.1.100`.
@@ -87,14 +119,16 @@ go build -o bin/router ./cmd/router
 - `path.go`, `app_message.go`: Dijkstra and application forwarding.
 - `stats.go`: synchronized network-message counters.
 - `peer_control.go`: bounded weight/loss request transport and owner-side handling.
+- `update.go`: update validation, local weight revisions, and worker-result handling.
+- `disconnect.go`: disconnect validation and shared link withdrawal/slot cleanup.
 
 The console owns links and the LSDB; socket workers report through channels.
 Message counters have a separate mutex because workers record completed I/O.
 Each router has four link slots. Only `TWO_WAY` peers appear in `neighbors`.
 Link weights must be nonnegative. Each own advertisement starts at version 0
-with a zero-cost self-link, then advances when a new neighbor is established.
+with a zero-cost self-link, then advances when advertised links change.
 Socket operations time out after five seconds; Y/N decisions after one minute.
-Failed exchanges release reservations or restore prior state. Run `start` on
+Failed attach/HELLO exchanges release reservations or restore prior state. Run `start` on
 one endpoint at a time; simultaneous attempts can require a retry.
 
 ## Peer-control protocol
@@ -112,19 +146,19 @@ notifications also apply while that attachment is completing HELLO: the owner
 removes the link, withdraws any published entry, and schedules flooding when the
 LSA changes. An unpublished handshake is removed without an artificial LSA
 revision. Late handshake results cannot recreate the removed attachment. Repeated equal weights do not increment the own sequence; repeated
-loss notifications are rejected after removal and do not increment it again.
+loss notifications acknowledge an already-absent attachment and do not increment it again.
 
 `CONTROL_RESPONSE` echoes the request type and attachment, identifies the
 responding router, and reports acceptance or rejection with an explicit boolean
 `accepted` field. Missing, null, or non-boolean status leaves the outcome
 unconfirmed. Acceptance means the
-owner applied the change and scheduled any required flooding, not that the
+owner applied the change (or confirmed the named attachment is absent) and
+scheduled any required flooding, not that the
 whole network has converged. Socket I/O and both owner-channel waits are bounded
 by five seconds. The outgoing worker also observes context cancellation and
 returns the original request/attachment with its result. An unconfirmed outcome
 after sending is reported as such; it does not prove the peer made no change.
 
-This is protocol support only: `update`, `disconnect`, and graceful `quit` CLI
-commands are not implemented yet. Their handlers must initiate the worker and
-complete the sender's own state changes. There are no automatic control retries,
-heartbeat detection, or final-LSA departure ordering in this milestone.
+Graceful `quit` is not implemented yet. There is no heartbeat detection or
+final-LSA departure ordering. Weight updates require manual retry after failure;
+disconnect notifications retry once using the captured attachment identity.

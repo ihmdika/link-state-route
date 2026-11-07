@@ -56,6 +56,9 @@ func (r *Router) handlePeerControl(event PeerControlEvent) PeerControlResponse {
 	if !time.Now().Before(event.Deadline) || request.TargetSimulatedIP != r.config.SimulatedIP || request.AttachmentID == "" {
 		return response
 	}
+	if net.ParseIP(request.Sender.ProcessIP) == nil || net.ParseIP(request.Sender.SimulatedIP) == nil || request.Sender.ProcessPort < 1 || request.Sender.ProcessPort > 65535 {
+		return response
+	}
 	switch request.Type {
 	case MessageTypeWeightUpdate:
 		if request.Weight == nil || *request.Weight < 0 {
@@ -77,36 +80,41 @@ func (r *Router) handlePeerControl(event PeerControlEvent) PeerControlResponse {
 		if !validLSA(r.LSDB[r.config.SimulatedIP]) {
 			return response
 		}
-		var changed bool
 		if request.Type == MessageTypeWeightUpdate {
-			if link.State != LinkStateTwoWay || link.HandshakeInProgress {
+			if link.State != LinkStateTwoWay || link.HandshakeInProgress || link.UpdateInProgress {
+				response.Error = "link is not established or is busy; retry update"
 				return response
 			}
-			previous := link.Weight
-			link.Weight = *request.Weight
-			changed = r.advertiseLink(port)
-			if !changed && previous != link.Weight {
-				link.Weight = previous
+			if !r.changeLinkWeight(port, *request.Weight) {
 				return response
 			}
-		} else {
-			changed = r.removeAdvertisedLink(port)
-			// An unfinished HELLO may not have advertised this link yet.
-			for _, advertised := range r.LSDB[r.config.SimulatedIP].Links {
-				if advertised.PortNum == port {
-					return response
-				}
-			}
-			r.Links[port] = nil
+		} else if !r.removeLink(port) {
+			return response
 		}
-		if changed {
-			r.broadcastLSDB("")
-		}
+		response.Accepted, response.Error = true, ""
+		return response
+	}
+	// Deleting an absent attachment is complete, including after a lost reply or reconnect.
+	if request.Type == MessageTypeLinkDown {
 		response.Accepted, response.Error = true, ""
 		return response
 	}
 	response.Error = "no matching established attachment"
 	return response
+}
+
+// Workers use a snapshot; only the console consumes results and changes state.
+func (r *Router) launchPeerControl(ctx context.Context, neighbor Link, kind string, weight int, results chan<- PeerControlResult) {
+	go func() {
+		result := sendPeerControl(ctx, r.config, neighbor, kind, weight, &r.stats)
+		if kind == MessageTypeLinkDown && !result.Accepted && ctx.Err() == nil {
+			result = sendPeerControl(ctx, r.config, neighbor, kind, weight, &r.stats)
+		}
+		select {
+		case results <- result:
+		case <-ctx.Done():
+		}
+	}()
 }
 
 func receivePeerControl(conn net.Conn, data []byte, events chan<- PeerControlEvent, stats *messageStats) {
