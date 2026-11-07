@@ -24,7 +24,7 @@ func TestStartCompletionWaitsForResultsAndRetry(t *testing.T) {
 		t.Fatal("first result completed START while second was pending")
 	}
 	handleHandshakeResult(r, HandshakeResult{Neighbor: second, Err: errors.New("failed FINAL")})
-	if r.StartCompleted || r.hasPendingHandshakes() || b.State != LinkStateAttached {
+	if r.StartCompleted || a.HandshakeInProgress || b.HandshakeInProgress || b.State != LinkStateAttached {
 		t.Fatal("failed START was marked complete or left busy")
 	}
 	b.HandshakeInProgress = true

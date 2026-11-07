@@ -46,16 +46,6 @@ func newRouter(cfg RouterConfig) *Router {
 	}
 }
 
-// Call only from the owner loop, which changes the handshake flags.
-func (r *Router) hasPendingHandshakes() bool {
-	for _, link := range r.Links {
-		if link != nil && link.HandshakeInProgress {
-			return true
-		}
-	}
-	return false
-}
-
 // Only the links captured by local START must finish; later attaches are separate.
 func (r *Router) finishStartIfReady() bool {
 	if !r.StartRequested || r.StartCompleted {

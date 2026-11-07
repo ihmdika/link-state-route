@@ -73,25 +73,6 @@ func TestRouter_NextAvailablePort(t *testing.T) {
 	}
 }
 
-func TestHasPendingHandshakes(t *testing.T) {
-	for _, test := range []struct {
-		name  string
-		links [4]*Link
-		want  bool
-	}{
-		{name: "empty"},
-		{name: "idle", links: [4]*Link{0: {}}},
-		{name: "busy last slot", links: [4]*Link{0: {}, 3: {HandshakeInProgress: true}}, want: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			r := Router{Links: test.links}
-			if got := r.hasPendingHandshakes(); got != test.want {
-				t.Fatalf("hasPendingHandshakes() = %v, want %v", got, test.want)
-			}
-		})
-	}
-}
-
 func TestStartRequestedByConsole(t *testing.T) {
 	for _, test := range []struct {
 		name, input string
