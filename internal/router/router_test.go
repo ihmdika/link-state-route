@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -72,6 +73,50 @@ func TestRouter_NextAvailablePort(t *testing.T) {
 	}
 }
 
+func TestHasPendingHandshakes(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		links [4]*Link
+		want  bool
+	}{
+		{name: "empty"},
+		{name: "idle", links: [4]*Link{0: {}}},
+		{name: "busy last slot", links: [4]*Link{0: {}, 3: {HandshakeInProgress: true}}, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := Router{Links: test.links}
+			if got := r.hasPendingHandshakes(); got != test.want {
+				t.Fatalf("hasPendingHandshakes() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestStartRequestedByConsole(t *testing.T) {
+	for _, test := range []struct {
+		name, input string
+		want        bool
+	}{
+		{name: "no START"},
+		{name: "empty START", input: "start\n", want: true},
+		{name: "repeated START", input: "start\nstart\n", want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := newRouter(RouterConfig{SimulatedIP: "192.168.1.1"})
+			if r.StartRequested {
+				t.Fatal("fresh router has START requested")
+			}
+			runConsole(r, strings.NewReader(test.input), nil, nil, nil, nil, nil, nil)
+			if r.StartRequested != test.want {
+				t.Fatalf("StartRequested = %v, want %v", r.StartRequested, test.want)
+			}
+			if r.StartCompleted != test.want {
+				t.Fatalf("empty START completion = %v, want %v", r.StartCompleted, test.want)
+			}
+		})
+	}
+}
+
 func TestHandshakeFailureRestoresState(t *testing.T) {
 	for _, previous := range []LinkState{LinkStateAttached, LinkStateTwoWay} {
 		t.Run(string(previous), func(t *testing.T) {
@@ -82,6 +127,9 @@ func TestHandshakeFailureRestoresState(t *testing.T) {
 			initial := AttachHelloRequest{Phase: HelloPhaseStartInitial, Sender: RouterConfig{ProcessIP: peer.ProcessIP, ProcessPort: peer.ProcessPort, SimulatedIP: peer.SimulatedIP}}
 			handleHelloEvent(&r, HelloEvent{Message: initial, Done: done})
 			decision := <-done
+			if r.StartRequested {
+				t.Fatal("incoming HELLO marked local START requested")
+			}
 			if !decision.Accepted || decision.PreviousState != previous || !stored.HandshakeInProgress {
 				t.Fatal("initial HELLO did not reserve the attempt")
 			}

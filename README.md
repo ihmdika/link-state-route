@@ -1,7 +1,8 @@
 # Link State Router
 
-Go implementation of `attach`, `start` with HELLO and LSDB synchronization,
-`neighbors`, weighted shortest paths with `detect`, and message forwarding with `send`.
+Go implementation of `attach`, dynamic `connect`, `start` with HELLO and LSDB synchronization,
+`neighbors`, weighted shortest paths with `detect`, message forwarding with `send`,
+and message counters with `stats`.
 Requires Go 1.27.1 or newer; uses only the standard library.
 
 ## Run
@@ -16,10 +17,37 @@ go run ./cmd/router configs/router2.json
 On R1, enter `attach 127.0.0.1 50002 192.168.1.100 2`; answer `Y` on R2.
 Run `start` on R1, then `neighbors` on both. Use `exit` to stop.
 
+| Command | Action |
+| --- | --- |
+| `attach <process_ip> <process_port> <simulated_ip> <weight>` | Request a link; answer `Y` or `N` on the receiving router. |
+| `start` | Establish attached neighbors with HELLO and exchange the LSDB. |
+| `connect <process_ip> <process_port> <simulated_ip> <weight>` | After local START completes, request a link and automatically run HELLO after acceptance. |
+| `neighbors` | List established TWO_WAY neighbors. |
+| `detect <simulated_ip>` | Print the lowest-cost path. |
+| `send <simulated_ip> <message>` | Forward the message along the lowest-cost path. |
+| `stats` | Print sent/received totals since startup. |
+| `exit` | Stop this process. |
+
 After HELLO succeeds, each router advertises its established links and exchanges
 its link-state database with TWO_WAY peers. Newer advertisements propagate;
 equal or older versions are ignored. `LSDB updated` lines show accepted versions.
 Running `start` again resends the database without increasing its versions.
+
+`START completed` means all links present when local START was requested have
+finished HELLO successfully. An empty START completes immediately. Failed
+handshakes keep initial START incomplete; run START again to retry. Incoming
+HELLO alone does not count as local START. Completion remains recorded after it
+is achieved; later attachments do not revoke it.
+
+After completion, use `connect` with the same arguments as `attach`, and answer
+Y on the receiving router. That router does not need to run START. Successful
+HELLO updates both endpoints' own LSAs and floods the new topology. Ordinary
+`attach` still requires a later START. Each pending request retains its own
+connect intent, so overlapping requests do not turn ordinary attach into HELLO.
+Rejected or failed attach requests release their reservations. If the subsequent
+HELLO fails, the link returns to ATTACHED and can be retried with START; it is
+not advertised as established. Local HELLO completion does not acknowledge
+remote processing of FINAL; this retains the existing three-message protocol.
 
 Run `detect 192.168.1.100` on R1 to print the lowest-cost path. Each hop shows
 its link weight, for example `Path found: 192.168.1.1 -> (2) 192.168.1.100`.
@@ -42,14 +70,24 @@ network messages, and reading stats does not reset the counters.
 Config files define the real `process_ip`/`process_port` and logical
 `simulated_ip`. Each router needs a unique endpoint and simulated IP.
 
-## Build and test
+## Build
 
 ```sh
 go build -o bin/router ./cmd/router
-go test ./...
+./bin/router configs/router1.json
 ```
 
-The console owns router state; socket workers report through channels.
+## Code layout
+
+- `main.go`, `config.go`, `router.go`, `console.go`: startup, configuration,
+  router state, and console commands.
+- `attach.go`, `hello.go`: link requests and HELLO establishment.
+- `lsdb.go`, `lsaupdate.go`: advertisements, sequence checks, and flooding.
+- `path.go`, `app_message.go`: Dijkstra and application forwarding.
+- `stats.go`: synchronized network-message counters.
+
+The console owns links and the LSDB; socket workers report through channels.
+Message counters have a separate mutex because workers record completed I/O.
 Each router has four link slots. Only `TWO_WAY` peers appear in `neighbors`.
 Link weights must be nonnegative. Each own advertisement starts at version 0
 with a zero-cost self-link, then advances when a new neighbor is established.

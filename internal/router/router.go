@@ -16,16 +16,20 @@ type Link struct {
 	Weight              int
 	State               LinkState
 	HandshakeInProgress bool
+	AutoStart           bool // Local outgoing attach intent; not part of the wire protocol.
 }
 
 // Only runConsole and its synchronous helpers change links and the LSDB.
 // PendingLinks reserves the same four slots as Links; it adds no extra capacity.
 type Router struct {
-	config       RouterConfig
-	Links        [4]*Link
-	PendingLinks [4]*Link
-	LSDB         map[string]LSA
-	stats        messageStats
+	config         RouterConfig
+	Links          [4]*Link
+	PendingLinks   [4]*Link
+	StartRequested bool
+	StartCompleted bool
+	startLinks     [4]*Link
+	LSDB           map[string]LSA
+	stats          messageStats
 }
 
 func newRouter(cfg RouterConfig) *Router {
@@ -40,6 +44,31 @@ func newRouter(cfg RouterConfig) *Router {
 		config: cfg,
 		LSDB:   map[string]LSA{cfg.SimulatedIP: self},
 	}
+}
+
+// Call only from the owner loop, which changes the handshake flags.
+func (r *Router) hasPendingHandshakes() bool {
+	for _, link := range r.Links {
+		if link != nil && link.HandshakeInProgress {
+			return true
+		}
+	}
+	return false
+}
+
+// Only the links captured by local START must finish; later attaches are separate.
+func (r *Router) finishStartIfReady() bool {
+	if !r.StartRequested || r.StartCompleted {
+		return false
+	}
+	for _, link := range r.startLinks {
+		if link != nil && (link.HandshakeInProgress || link.State != LinkStateTwoWay) {
+			return false
+		}
+	}
+	r.StartCompleted = true
+	r.startLinks = [4]*Link{}
+	return true
 }
 
 func (r *Router) canReceiveFrom(sender RouterConfig) bool {

@@ -39,7 +39,9 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 				fmt.Printf("Queued attach request from %s\n", request.Request.Sender.SimulatedIP)
 			}
 		case result := <-attachResults:
-			handleAttachResult(r, result)
+			if port := handleAttachResult(r, result); port >= 0 && result.Neighbor.AutoStart {
+				r.launchHandshake(r.Links[port], helloEvent, handshakeResults)
+			}
 		case event := <-helloEvent:
 			handleHelloEvent(r, event)
 
@@ -78,7 +80,11 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 				}
 				pending.Answer <- accepted
 				pending, waiting = activateNext(waiting)
-			case "ATTACH":
+			case "ATTACH", "CONNECT":
+				if strings.EqualFold(parts[0], "CONNECT") && !r.StartCompleted {
+					fmt.Println("Run start and wait for it to complete before connect")
+					continue
+				}
 				neighbor, slot, err := prepareAttach(r, parts)
 				if err != nil {
 					fmt.Println(err)
@@ -88,12 +94,17 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 				r.PendingLinks[slot] = &neighbor
 				go attachNeighbor(r.config, neighbor, attachResults, &r.stats)
 			case "START":
+				r.StartRequested = true
+				if !r.StartCompleted {
+					r.startLinks = r.Links
+				}
 				for _, link := range r.Links {
 					if link != nil && link.State == LinkStateAttached && link.HandshakeInProgress == false {
-						link.HandshakeInProgress = true
-						fmt.Println("Starting handshake with", link.SimulatedIP)
-						go startHandshake(r.config, *link, helloEvent, handshakeResults, &r.stats)
+						r.launchHandshake(link, helloEvent, handshakeResults)
 					}
+				}
+				if r.finishStartIfReady() {
+					fmt.Println("START completed")
 				}
 				r.broadcastLSDB("")
 			case "NEIGHBORS":
@@ -156,7 +167,11 @@ func readCommands(input io.Reader, commands chan string) {
 func prepareAttach(r *Router, parts []string) (Link, int, error) {
 	var neighbor Link
 	if len(parts) != 5 {
-		return neighbor, -1, fmt.Errorf("usage: attach <process_ip> <process_port> <simulated_ip> <weight>")
+		command := "attach"
+		if len(parts) > 0 {
+			command = strings.ToLower(parts[0])
+		}
+		return neighbor, -1, fmt.Errorf("usage: %s <process_ip> <process_port> <simulated_ip> <weight>", command)
 	}
 	processPort, err := strconv.Atoi(parts[2])
 	if err != nil {
@@ -165,7 +180,7 @@ func prepareAttach(r *Router, parts []string) (Link, int, error) {
 	if processPort < 1 || processPort > 65535 {
 		return neighbor, -1, fmt.Errorf("Invalid process port: %d", processPort)
 	}
-	neighbor = Link{ProcessIP: parts[1], ProcessPort: processPort, SimulatedIP: parts[3]}
+	neighbor = Link{ProcessIP: parts[1], ProcessPort: processPort, SimulatedIP: parts[3], AutoStart: strings.EqualFold(parts[0], "connect")}
 	if hasDuplicateLink(r.Links, neighbor) || hasDuplicateLink(r.PendingLinks, neighbor) {
 		return neighbor, -1, fmt.Errorf("Router already attached")
 	}
@@ -214,7 +229,7 @@ func acceptIncomingAttach(r *Router, request AttachHelloRequest) bool {
 }
 
 // Release the reservation for every outcome before any early return.
-func handleAttachResult(r *Router, result AttachResult) {
+func handleAttachResult(r *Router, result AttachResult) int {
 	if result.Incoming {
 		for i, link := range r.Links {
 			if link != nil && link.State == LinkStateAttached && link.SimulatedIP == result.Neighbor.SimulatedIP && link.ProcessIP == result.Neighbor.ProcessIP && link.ProcessPort == result.Neighbor.ProcessPort {
@@ -223,29 +238,37 @@ func handleAttachResult(r *Router, result AttachResult) {
 			}
 		}
 		fmt.Println("Incoming attach failed:", result.Err)
-		return
+		return -1
 	}
 	r.releasePendingLink(result.Neighbor)
 	if result.Err != nil {
 		fmt.Printf("error: %v, simulatedIP: %s\n", result.Err, result.Neighbor.SimulatedIP)
-		return
+		return -1
 	}
 	if !result.Accepted {
 		fmt.Printf("%s is not accepted\n", result.Neighbor.SimulatedIP)
-		return
+		return -1
 	}
 	if hasDuplicateLink(r.Links, result.Neighbor) {
 		fmt.Printf("%s is already duplicated\n", result.Neighbor.SimulatedIP)
-		return
+		return -1
 	}
 	slot := r.NextAvailablePort()
 	if slot == -1 {
 		fmt.Println("Router has 4 connections already established")
-		return
+		return -1
 	}
 	result.Neighbor.State = LinkStateAttached
+	result.Neighbor.AutoStart = false
 	r.Links[slot] = &result.Neighbor
 	fmt.Println("Accepted")
+	return slot
+}
+
+func (r *Router) launchHandshake(link *Link, events chan HelloEvent, results chan HandshakeResult) {
+	link.HandshakeInProgress = true
+	fmt.Println("Starting handshake with", link.SimulatedIP)
+	go startHandshake(r.config, *link, events, results, &r.stats)
 }
 
 // This helper runs synchronously in the owner loop, not in a network worker.
@@ -324,6 +347,7 @@ func handleHandshakeResult(r *Router, result HandshakeResult) bool {
 				link.State = result.Neighbor.State
 			} else if link.State == LinkStateTwoWay {
 				r.advertiseLink(port)
+				fmt.Println("Link established with", link.SimulatedIP)
 				succeeded = true
 			}
 			break
@@ -332,6 +356,9 @@ func handleHandshakeResult(r *Router, result HandshakeResult) bool {
 	fmt.Printf("Handshake results from %s\n", result.Neighbor.SimulatedIP)
 	if result.Err != nil {
 		fmt.Println("Handshake failed:", result.Err)
+	}
+	if r.finishStartIfReady() {
+		fmt.Println("START completed")
 	}
 	return succeeded
 }
