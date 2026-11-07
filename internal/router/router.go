@@ -16,6 +16,7 @@ type Link struct {
 	Weight              int
 	State               LinkState
 	HandshakeInProgress bool
+	AttachmentID        string
 	AutoStart           bool // Local outgoing attach intent; not part of the wire protocol.
 }
 
@@ -93,13 +94,14 @@ func hasDuplicateLink(links [4]*Link, neighbor Link) bool {
 	return false
 }
 
-// Result cleanup must match the exact outgoing attempt, using all three fields.
-func (r *Router) releasePendingLink(neighbor Link) {
+// Match the endpoint and attachment so old results cannot release a new attempt.
+func (r *Router) releasePendingLink(neighbor Link) bool {
 	for i, link := range r.PendingLinks {
 		if link != nil && link.SimulatedIP == neighbor.SimulatedIP &&
-			link.ProcessIP == neighbor.ProcessIP && link.ProcessPort == neighbor.ProcessPort {
+			link.ProcessIP == neighbor.ProcessIP && link.ProcessPort == neighbor.ProcessPort && link.AttachmentID == neighbor.AttachmentID {
 			r.PendingLinks[i] = nil
-			return
+			return true
 		}
 	}
+	return false
 }

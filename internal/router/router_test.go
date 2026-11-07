@@ -87,7 +87,7 @@ func TestStartRequestedByConsole(t *testing.T) {
 			if r.StartRequested {
 				t.Fatal("fresh router has START requested")
 			}
-			runConsole(r, strings.NewReader(test.input), nil, nil, nil, nil, nil, nil)
+			runConsole(r, strings.NewReader(test.input), nil, nil, nil, nil, nil, nil, nil)
 			if r.StartRequested != test.want {
 				t.Fatalf("StartRequested = %v, want %v", r.StartRequested, test.want)
 			}
@@ -142,10 +142,10 @@ func TestIncomingAttachWriteFailureIsReportedAndRemoved(t *testing.T) {
 	finished := make(chan struct{})
 	stats := &messageStats{}
 	go func() {
-		handleConnection(server, requests, events, cfg, results, handshakes, make(chan LSAUpdate), make(chan AppMessage), stats)
+		handleConnection(server, requests, events, cfg, results, handshakes, make(chan LSAUpdate), make(chan AppMessage), nil, stats)
 		close(finished)
 	}()
-	if err := json.NewEncoder(client).Encode(AttachHelloRequest{Type: MessageTypeHello, Phase: HelloPhaseAttachRequest, Sender: sender, TargetSimulatedIP: cfg.SimulatedIP, Weight: 2}); err != nil {
+	if err := json.NewEncoder(client).Encode(AttachHelloRequest{Type: MessageTypeHello, Phase: HelloPhaseAttachRequest, Sender: sender, TargetSimulatedIP: cfg.SimulatedIP, Weight: 2, AttachmentID: "test-attachment"}); err != nil {
 		t.Fatal(err)
 	}
 	request := <-requests
@@ -209,7 +209,7 @@ func TestExpiredActiveAttachReleasesPrompt(t *testing.T) {
 	answer := make(chan bool, 1)
 	finished := make(chan struct{})
 	go func() {
-		runConsole(&Router{}, input, requests, make(chan HelloEvent), make(chan AttachResult), make(chan HandshakeResult), make(chan LSAUpdate), make(chan AppMessage))
+		runConsole(&Router{}, input, requests, make(chan HelloEvent), make(chan AttachResult), make(chan HandshakeResult), make(chan LSAUpdate), make(chan AppMessage), nil)
 		close(finished)
 	}()
 	requests <- PendingAttach{Answer: answer, Expired: expired, Deadline: time.Now().Add(-time.Second)}

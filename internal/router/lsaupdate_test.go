@@ -199,7 +199,7 @@ func TestIncomingLSAUpdateReachesOwner(t *testing.T) {
 	want := LSAUpdate{Type: MessageTypeLSAUpdate, Sender: peer, LSAs: []LSA{newRouter(peer).LSDB[peer.SimulatedIP]}}
 	finished := make(chan struct{})
 	go func() {
-		handleConnection(server, make(chan PendingAttach), make(chan HelloEvent), r.config, make(chan AttachResult), make(chan HandshakeResult), updates, make(chan AppMessage), &r.stats)
+		handleConnection(server, make(chan PendingAttach), make(chan HelloEvent), r.config, make(chan AttachResult), make(chan HandshakeResult), updates, make(chan AppMessage), nil, &r.stats)
 		close(finished)
 	}()
 	client.SetWriteDeadline(time.Now().Add(time.Second))
@@ -224,9 +224,9 @@ func TestNegativeAttachWeightRejected(t *testing.T) {
 	}
 	server, client := net.Pipe()
 	defer client.Close()
-	go handleConnection(server, make(chan PendingAttach), make(chan HelloEvent), r.config, make(chan AttachResult), make(chan HandshakeResult), make(chan LSAUpdate), make(chan AppMessage), &r.stats)
+	go handleConnection(server, make(chan PendingAttach), make(chan HelloEvent), r.config, make(chan AttachResult), make(chan HandshakeResult), make(chan LSAUpdate), make(chan AppMessage), nil, &r.stats)
 	client.SetDeadline(time.Now().Add(time.Second))
-	if err := json.NewEncoder(client).Encode(AttachHelloRequest{Type: MessageTypeHello, Phase: HelloPhaseAttachRequest, Sender: peer, TargetSimulatedIP: r.config.SimulatedIP, Weight: -1}); err != nil {
+	if err := json.NewEncoder(client).Encode(AttachHelloRequest{Type: MessageTypeHello, Phase: HelloPhaseAttachRequest, Sender: peer, TargetSimulatedIP: r.config.SimulatedIP, Weight: -1, AttachmentID: "test-attachment"}); err != nil {
 		t.Fatal(err)
 	}
 	var response AttachHelloResponse

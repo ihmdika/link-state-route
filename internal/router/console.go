@@ -2,6 +2,7 @@ package router
 
 import (
 	"bufio"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"net"
@@ -13,7 +14,7 @@ import (
 
 // runConsole is the sole owner of links, reservations, and the FIFO prompt queue.
 // Socket workers report events through channels; they do not mutate these values.
-func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage) {
+func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage, peerControls chan PeerControlEvent) {
 	commandChan := make(chan string)
 	go readCommands(input, commandChan)
 
@@ -53,6 +54,8 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 			if r.mergeLSAUpdate(update) {
 				r.broadcastLSDB(update.Sender.SimulatedIP)
 			}
+		case event := <-peerControls:
+			event.Done <- r.handlePeerControl(event)
 		case message := <-appMessages:
 			r.receiveAppMessage(message)
 		case input, ok := <-commandChan:
@@ -206,6 +209,7 @@ func prepareAttach(r *Router, parts []string) (Link, int, error) {
 		(r.config.ProcessIP == neighbor.ProcessIP && r.config.ProcessPort == neighbor.ProcessPort) {
 		return neighbor, -1, fmt.Errorf("Can't attach to your own router")
 	}
+	neighbor.AttachmentID = rand.Text()
 	return neighbor, slot, nil
 }
 
@@ -218,9 +222,9 @@ func acceptIncomingAttach(r *Router, request AttachHelloRequest) bool {
 	neighbor := Link{
 		ProcessIP: request.Sender.ProcessIP, ProcessPort: request.Sender.ProcessPort,
 		SimulatedIP: request.Sender.SimulatedIP, Weight: request.Weight,
-		State: LinkStateAttached,
+		State: LinkStateAttached, AttachmentID: request.AttachmentID,
 	}
-	if hasDuplicateLink(r.Links, neighbor) {
+	if hasDuplicateLink(r.Links, neighbor) || hasDuplicateLink(r.PendingLinks, neighbor) {
 		fmt.Println("Router already attached")
 		return false
 	}
@@ -232,7 +236,7 @@ func acceptIncomingAttach(r *Router, request AttachHelloRequest) bool {
 func handleAttachResult(r *Router, result AttachResult) int {
 	if result.Incoming {
 		for i, link := range r.Links {
-			if link != nil && link.State == LinkStateAttached && link.SimulatedIP == result.Neighbor.SimulatedIP && link.ProcessIP == result.Neighbor.ProcessIP && link.ProcessPort == result.Neighbor.ProcessPort {
+			if link != nil && link.State == LinkStateAttached && link.SimulatedIP == result.Neighbor.SimulatedIP && link.ProcessIP == result.Neighbor.ProcessIP && link.ProcessPort == result.Neighbor.ProcessPort && link.AttachmentID == result.Neighbor.AttachmentID {
 				r.Links[i] = nil
 				break
 			}
@@ -240,7 +244,9 @@ func handleAttachResult(r *Router, result AttachResult) int {
 		fmt.Println("Incoming attach failed:", result.Err)
 		return -1
 	}
-	r.releasePendingLink(result.Neighbor)
+	if !r.releasePendingLink(result.Neighbor) {
+		return -1
+	}
 	if result.Err != nil {
 		fmt.Printf("error: %v, simulatedIP: %s\n", result.Err, result.Neighbor.SimulatedIP)
 		return -1
@@ -285,7 +291,7 @@ func handleHelloEvent(r *Router, event HelloEvent) {
 	}
 	decision := HelloDecision{}
 	for _, link := range r.Links {
-		if link != nil && link.SimulatedIP == event.Message.Sender.SimulatedIP && link.ProcessIP == event.Message.Sender.ProcessIP && link.ProcessPort == event.Message.Sender.ProcessPort {
+		if link != nil && link.SimulatedIP == event.Message.Sender.SimulatedIP && link.ProcessIP == event.Message.Sender.ProcessIP && link.ProcessPort == event.Message.Sender.ProcessPort && link.AttachmentID == event.Message.AttachmentID {
 			decision.PreviousState = link.State
 			if event.Message.Phase == HelloPhaseStartInitial {
 				if link.HandshakeInProgress {
@@ -341,7 +347,7 @@ func activateNext(waiting []PendingAttach) (*PendingAttach, []PendingAttach) {
 func handleHandshakeResult(r *Router, result HandshakeResult) bool {
 	succeeded := false
 	for port, link := range r.Links {
-		if link != nil && link.SimulatedIP == result.Neighbor.SimulatedIP && link.ProcessIP == result.Neighbor.ProcessIP && link.ProcessPort == result.Neighbor.ProcessPort {
+		if link != nil && link.SimulatedIP == result.Neighbor.SimulatedIP && link.ProcessIP == result.Neighbor.ProcessIP && link.ProcessPort == result.Neighbor.ProcessPort && link.AttachmentID == result.Neighbor.AttachmentID {
 			link.HandshakeInProgress = false
 			if result.Err != nil {
 				link.State = result.Neighbor.State

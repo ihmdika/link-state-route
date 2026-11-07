@@ -62,7 +62,8 @@ endless forwarding while routers disagree; TCP send errors are reported without
 printing the payload. There is no delivery acknowledgement or automatic retry.
 
 Run `stats` to print sent/received network-message totals since startup for
-HELLO, LSAUPDATE, APP_MESSAGE, and ATTACH_RESPONSE (the existing attach reply).
+HELLO, LSAUPDATE, APP_MESSAGE, ATTACH_RESPONSE (the existing attach reply),
+WEIGHT_UPDATE, LINK_DOWN, and CONTROL_RESPONSE.
 Successful packet writes count as sent. Recognizable received packets count
 even if later rejected or discarded as stale. Local self-delivery creates no
 network messages, and reading stats does not reset the counters.
@@ -85,6 +86,7 @@ go build -o bin/router ./cmd/router
 - `lsdb.go`, `lsaupdate.go`: advertisements, sequence checks, and flooding.
 - `path.go`, `app_message.go`: Dijkstra and application forwarding.
 - `stats.go`: synchronized network-message counters.
+- `peer_control.go`: bounded weight/loss request transport and owner-side handling.
 
 The console owns links and the LSDB; socket workers report through channels.
 Message counters have a separate mutex because workers record completed I/O.
@@ -94,3 +96,35 @@ with a zero-cost self-link, then advances when a new neighbor is established.
 Socket operations time out after five seconds; Y/N decisions after one minute.
 Failed exchanges release reservations or restore prior state. Run `start` on
 one endpoint at a time; simultaneous attempts can require a retry.
+
+## Peer-control protocol
+
+Each attach creates an `attachment_id`, shared through attach and HELLO and
+stored by both endpoints. Use the same router build at both ends. Weight/loss
+requests identify the sender's complete endpoint, the receiver's simulated IP,
+and that attachment; they do not assume the same local slot number at both ends.
+Old-attachment HELLO events, results, and control requests cannot affect a
+replacement link to the same endpoint.
+
+`WEIGHT_UPDATE` requires an explicit nonnegative `weight`. `LINK_DOWN` has no
+weight. Weight updates require an established, idle matching link. Loss
+notifications also apply while that attachment is completing HELLO: the owner
+removes the link, withdraws any published entry, and schedules flooding when the
+LSA changes. An unpublished handshake is removed without an artificial LSA
+revision. Late handshake results cannot recreate the removed attachment. Repeated equal weights do not increment the own sequence; repeated
+loss notifications are rejected after removal and do not increment it again.
+
+`CONTROL_RESPONSE` echoes the request type and attachment, identifies the
+responding router, and reports acceptance or rejection with an explicit boolean
+`accepted` field. Missing, null, or non-boolean status leaves the outcome
+unconfirmed. Acceptance means the
+owner applied the change and scheduled any required flooding, not that the
+whole network has converged. Socket I/O and both owner-channel waits are bounded
+by five seconds. The outgoing worker also observes context cancellation and
+returns the original request/attachment with its result. An unconfirmed outcome
+after sending is reported as such; it does not prove the peer made no change.
+
+This is protocol support only: `update`, `disconnect`, and graceful `quit` CLI
+commands are not implemented yet. Their handlers must initiate the worker and
+complete the sender's own state changes. There are no automatic control retries,
+heartbeat detection, or final-LSA departure ordering in this milestone.

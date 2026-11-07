@@ -24,7 +24,8 @@ func (s *messageStats) received(kind string) { s.record(kind, false) }
 
 func (s *messageStats) record(kind string, sent bool) {
 	switch kind {
-	case MessageTypeHello, MessageTypeLSAUpdate, MessageTypeApp, MessageTypeAttachResponse:
+	case MessageTypeHello, MessageTypeLSAUpdate, MessageTypeApp, MessageTypeAttachResponse,
+		MessageTypeWeightUpdate, MessageTypeLinkDown, MessageTypeControlResponse:
 	default:
 		return
 	}
@@ -66,7 +67,8 @@ func (s *messageStats) snapshot() map[string]messageCounts {
 
 func (r *Router) printStats() {
 	counts := r.stats.snapshot()
-	for _, kind := range []string{MessageTypeHello, MessageTypeLSAUpdate, MessageTypeApp, MessageTypeAttachResponse} {
+	for _, kind := range []string{MessageTypeHello, MessageTypeLSAUpdate, MessageTypeApp, MessageTypeAttachResponse,
+		MessageTypeWeightUpdate, MessageTypeLinkDown, MessageTypeControlResponse} {
 		count := counts[kind]
 		fmt.Printf("%s sent: %d\n%s received: %d\n", kind, count.Sent, kind, count.Received)
 	}

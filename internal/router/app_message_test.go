@@ -93,7 +93,7 @@ func TestIncomingAppMessageReachesOwner(t *testing.T) {
 	messages := make(chan AppMessage, 1)
 	finished := make(chan struct{})
 	go func() {
-		handleConnection(server, nil, nil, r.config, nil, nil, nil, messages, &r.stats)
+		handleConnection(server, nil, nil, r.config, nil, nil, nil, messages, nil, &r.stats)
 		close(finished)
 	}()
 	want := AppMessage{Type: MessageTypeApp, Sender: peer, SourceIP: peer.SimulatedIP, DestinationIP: r.config.SimulatedIP, Message: "hello  مرحبا\t ", HopsLeft: 0}

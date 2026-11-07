@@ -66,9 +66,10 @@ func startHandshake(localConfig RouterConfig, neighbor Link, helloEvent chan Hel
 	}
 
 	msg := AttachHelloRequest{
-		Type:   MessageTypeHello,
-		Sender: localConfig,
-		Phase:  HelloPhaseStartInitial,
+		Type:         MessageTypeHello,
+		Sender:       localConfig,
+		Phase:        HelloPhaseStartInitial,
+		AttachmentID: neighbor.AttachmentID,
 	}
 	err = json.NewEncoder(conn).Encode(msg)
 	if err != nil {
@@ -105,7 +106,7 @@ func startHandshake(localConfig RouterConfig, neighbor Link, helloEvent chan Hel
 		return
 	}
 
-	if reply.Type != MessageTypeHello || reply.Phase != HelloPhaseStartReply || reply.Sender.ProcessIP != neighbor.ProcessIP || reply.Sender.ProcessPort != neighbor.ProcessPort || reply.Sender.SimulatedIP != neighbor.SimulatedIP {
+	if reply.Type != MessageTypeHello || reply.Phase != HelloPhaseStartReply || reply.Sender.ProcessIP != neighbor.ProcessIP || reply.Sender.ProcessPort != neighbor.ProcessPort || reply.Sender.SimulatedIP != neighbor.SimulatedIP || reply.AttachmentID != neighbor.AttachmentID {
 		fmt.Println("Invalid reply")
 		handshakeResults <- HandshakeResult{
 			Neighbor: neighbor,
@@ -131,9 +132,10 @@ func startHandshake(localConfig RouterConfig, neighbor Link, helloEvent chan Hel
 
 	// shortcut: FINAL has no acknowledgement; add one if crash recovery is required.
 	finalMsg := AttachHelloRequest{
-		Type:   MessageTypeHello,
-		Sender: localConfig,
-		Phase:  HelloPhaseStartFinal,
+		Type:         MessageTypeHello,
+		Sender:       localConfig,
+		Phase:        HelloPhaseStartFinal,
+		AttachmentID: neighbor.AttachmentID,
 	}
 	err = json.NewEncoder(conn).Encode(finalMsg)
 	if err != nil {

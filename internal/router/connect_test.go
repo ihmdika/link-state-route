@@ -62,7 +62,7 @@ func TestConnectRejectedBeforeStartCompletes(t *testing.T) {
 		r := newRouter(RouterConfig{})
 		r.StartRequested = requested
 		r.Links[0] = &Link{State: LinkStateAttached, HandshakeInProgress: requested}
-		runConsole(r, strings.NewReader("connect 127.0.0.1 50002 10.0.0.2 3\n"), nil, nil, nil, nil, nil, nil)
+		runConsole(r, strings.NewReader("connect 127.0.0.1 50002 10.0.0.2 3\n"), nil, nil, nil, nil, nil, nil, nil)
 		if r.NextAvailablePort() != 1 || r.PendingLinks != [4]*Link{} {
 			t.Fatal("connect reserved a slot before START completed")
 		}

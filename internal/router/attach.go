@@ -18,6 +18,7 @@ type AttachHelloRequest struct {
 	Weight            int          `json:"weight"`
 	Phase             string       `json:"phase"`
 	TargetSimulatedIP string       `json:"target_simulated_ip"`
+	AttachmentID      string       `json:"attachment_id"`
 }
 
 type AttachHelloResponse struct {
@@ -42,20 +43,20 @@ type AttachResult struct {
 	Err      error
 }
 
-func acceptConnections(listener net.Listener, localConfig RouterConfig, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage, stats *messageStats) {
+func acceptConnections(listener net.Listener, localConfig RouterConfig, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage, peerControls chan PeerControlEvent, stats *messageStats) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			log.Printf("Failed to accept connection: %v", err)
 			return
 		}
-		go handleConnection(conn, attachRequests, helloEvent, localConfig, attachResults, handshakeResults, lsaUpdates, appMessages, stats)
+		go handleConnection(conn, attachRequests, helloEvent, localConfig, attachResults, handshakeResults, lsaUpdates, appMessages, peerControls, stats)
 	}
 }
 
 // Each connection has one handler and one buffered reader. JSON packets end
 // with a newline. A handler waits on its own channels without blocking the console.
-func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEvent chan HelloEvent, localConfig RouterConfig, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage, stats *messageStats) {
+func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEvent chan HelloEvent, localConfig RouterConfig, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage, peerControls chan PeerControlEvent, stats *messageStats) {
 	defer conn.Close()
 	err := conn.SetReadDeadline(time.Now().Add(NetworkTimeout))
 	if err != nil {
@@ -77,6 +78,10 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 		return
 	}
 
+	if message.Type == MessageTypeWeightUpdate || message.Type == MessageTypeLinkDown {
+		receivePeerControl(conn, []byte(line), peerControls, stats)
+		return
+	}
 	if message.Type == MessageTypeLSAUpdate {
 		var update LSAUpdate
 		if err := json.Unmarshal([]byte(line), &update); err != nil {
@@ -103,7 +108,7 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 	switch message.Phase {
 	case HelloPhaseAttachRequest:
 
-		if message.TargetSimulatedIP != localConfig.SimulatedIP || message.Weight < 0 ||
+		if message.AttachmentID == "" || message.TargetSimulatedIP != localConfig.SimulatedIP || message.Weight < 0 ||
 			message.Sender.ProcessPort < 1 || message.Sender.ProcessPort > 65535 ||
 			net.ParseIP(message.Sender.SimulatedIP) == nil || net.ParseIP(message.Sender.ProcessIP) == nil ||
 			message.Sender.SimulatedIP == localConfig.SimulatedIP ||
@@ -139,7 +144,7 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 		// The owner removes an accepted link if its response cannot be written.
 		defer func() {
 			if accepted && err != nil {
-				attachResults <- AttachResult{Neighbor: Link{ProcessIP: message.Sender.ProcessIP, ProcessPort: message.Sender.ProcessPort, SimulatedIP: message.Sender.SimulatedIP}, Incoming: true, Err: err}
+				attachResults <- AttachResult{Neighbor: Link{ProcessIP: message.Sender.ProcessIP, ProcessPort: message.Sender.ProcessPort, SimulatedIP: message.Sender.SimulatedIP, AttachmentID: message.AttachmentID}, Incoming: true, Err: err}
 			}
 		}()
 		response := AttachHelloResponse{
@@ -182,13 +187,14 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 			return
 		}
 
-		neighbor := Link{ProcessIP: message.Sender.ProcessIP, ProcessPort: message.Sender.ProcessPort, SimulatedIP: message.Sender.SimulatedIP, State: decision.PreviousState}
+		neighbor := Link{ProcessIP: message.Sender.ProcessIP, ProcessPort: message.Sender.ProcessPort, SimulatedIP: message.Sender.SimulatedIP, State: decision.PreviousState, AttachmentID: message.AttachmentID}
 		defer func() { handshakeResults <- HandshakeResult{Neighbor: neighbor, Err: err} }()
 
 		reply := AttachHelloRequest{
-			Type:   MessageTypeHello,
-			Sender: localConfig,
-			Phase:  HelloPhaseStartReply,
+			Type:         MessageTypeHello,
+			Sender:       localConfig,
+			Phase:        HelloPhaseStartReply,
+			AttachmentID: message.AttachmentID,
 		}
 		err = json.NewEncoder(conn).Encode(&reply)
 		if err != nil {
@@ -210,7 +216,7 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 			log.Println("Error parsing json:", err)
 			return
 		}
-		if finalMessage.Type != MessageTypeHello || finalMessage.Phase != HelloPhaseStartFinal || finalMessage.Sender != message.Sender {
+		if finalMessage.Type != MessageTypeHello || finalMessage.Phase != HelloPhaseStartFinal || finalMessage.Sender != message.Sender || finalMessage.AttachmentID != message.AttachmentID {
 			err = fmt.Errorf("invalid final HELLO msg")
 			log.Println(err)
 			return
@@ -262,6 +268,7 @@ func attachNeighbor(localConfig RouterConfig, neighbour Link, results chan Attac
 		Weight:            neighbour.Weight,
 		Phase:             HelloPhaseAttachRequest,
 		TargetSimulatedIP: neighbour.SimulatedIP,
+		AttachmentID:      neighbour.AttachmentID,
 	}
 	err = json.NewEncoder(conn).Encode(msg)
 	if err != nil {

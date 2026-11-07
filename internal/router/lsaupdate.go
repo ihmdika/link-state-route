@@ -82,8 +82,13 @@ func (r *Router) broadcastLSDB(except string) {
 		return
 	}
 	data = append(data, '\n')
+	announced := false
 	for _, link := range r.Links {
 		if link != nil && link.State == LinkStateTwoWay && link.SimulatedIP != except {
+			if !announced {
+				fmt.Println("Broadcasting LSAUPDATE")
+				announced = true
+			}
 			go sendLSAUpdate(*link, data, &r.stats)
 		}
 	}
