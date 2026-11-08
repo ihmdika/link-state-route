@@ -11,9 +11,11 @@ import (
 const MessageTypeLSAUpdate = "LSAUPDATE"
 
 type LSAUpdate struct {
-	Type   string       `json:"type"`
-	Sender RouterConfig `json:"sender"`
-	LSAs   []LSA        `json:"lsas"`
+	Type    string       `json:"type"`
+	Sender  RouterConfig `json:"sender"`
+	LSAs    []LSA        `json:"lsas"`
+	Final   bool         `json:"final,omitempty"`
+	Receipt chan bool    `json:"-"`
 }
 
 func validLSA(lsa LSA) bool {
@@ -43,16 +45,22 @@ func validLSA(lsa LSA) bool {
 	return self
 }
 
-func (r *Router) mergeLSAUpdate(update LSAUpdate) bool {
+func (r *Router) validLSAUpdate(update LSAUpdate) bool {
 	if !r.canReceiveFrom(update.Sender) || update.Type != MessageTypeLSAUpdate || len(update.LSAs) == 0 {
-		fmt.Println("Rejected LSAUPDATE from", update.Sender.SimulatedIP)
 		return false
 	}
 	for _, lsa := range update.LSAs {
 		if !validLSA(lsa) {
-			fmt.Println("Rejected invalid LSA from", update.Sender.SimulatedIP)
 			return false
 		}
+	}
+	return true
+}
+
+func (r *Router) mergeLSAUpdate(update LSAUpdate) bool {
+	if !r.validLSAUpdate(update) {
+		fmt.Println("Rejected LSAUPDATE from", update.Sender.SimulatedIP)
+		return false
 	}
 	changed := false
 	for _, lsa := range update.LSAs {

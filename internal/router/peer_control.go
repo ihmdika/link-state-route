@@ -91,11 +91,15 @@ func (r *Router) handlePeerControl(event PeerControlEvent) PeerControlResponse {
 		} else if !r.removeLink(port) {
 			return response
 		}
+		if request.Type == MessageTypeLinkDown {
+			r.cancelAttachment(request.Sender, request.AttachmentID)
+		}
 		response.Accepted, response.Error = true, ""
 		return response
 	}
 	// Deleting an absent attachment is complete, including after a lost reply or reconnect.
 	if request.Type == MessageTypeLinkDown {
+		r.cancelAttachment(request.Sender, request.AttachmentID)
 		response.Accepted, response.Error = true, ""
 		return response
 	}

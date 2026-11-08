@@ -1,5 +1,7 @@
 package router
 
+import "time"
+
 type LinkState string
 
 const (
@@ -24,14 +26,15 @@ type Link struct {
 // Only runConsole and its synchronous helpers change links and the LSDB.
 // PendingLinks reserves the same four slots as Links; it adds no extra capacity.
 type Router struct {
-	config         RouterConfig
-	Links          [4]*Link
-	PendingLinks   [4]*Link
-	StartRequested bool
-	StartCompleted bool
-	startLinks     [4]*Link
-	LSDB           map[string]LSA
-	stats          messageStats
+	config               RouterConfig
+	Links                [4]*Link
+	PendingLinks         [4]*Link
+	StartRequested       bool
+	StartCompleted       bool
+	startLinks           [4]*Link
+	LSDB                 map[string]LSA
+	stats                messageStats
+	cancelledAttachments map[attachmentIdentity]time.Time
 }
 
 func newRouter(cfg RouterConfig) *Router {

@@ -25,6 +25,13 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 	var pending *PendingAttach
 	var waiting []PendingAttach
 
+	quitting := false
+	var quitResults chan PeerControlResult
+	var quitDeadline <-chan time.Time
+	totalToNotify := 0
+	pendingOutgoing := 0
+	pendingDisconnects := 0
+
 	for {
 		var expired <-chan time.Time
 		if pending != nil {
@@ -36,6 +43,10 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 			pending.Answer <- false
 			pending, waiting = activateNext(waiting)
 		case request := <-attachRequests:
+			if quitting || r.attachmentCancelled(request.Request.Sender, request.Request.AttachmentID) {
+				request.Answer <- false
+				continue
+			}
 			if pending == nil {
 				pending = &request
 				fmt.Printf("%s wants to attach. Accept? (Y/N)\n", request.Request.Sender.SimulatedIP)
@@ -44,24 +55,64 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 				fmt.Printf("Queued attach request from %s\n", request.Request.Sender.SimulatedIP)
 			}
 		case result := <-attachResults:
+			if quitting {
+				if r.releasePendingLink(result.Neighbor) {
+					pendingOutgoing--
+				}
+				if totalToNotify == 0 && pendingOutgoing == 0 && pendingDisconnects == 0 {
+					fmt.Println("Router shutting down.")
+					return
+				}
+				continue
+			}
 			if port := handleAttachResult(r, result); port >= 0 && result.Neighbor.AutoStart {
 				r.launchHandshake(r.Links[port], helloEvent, handshakeResults)
 			}
 		case event := <-helloEvent:
+			if quitting {
+				event.Done <- HelloDecision{}
+				continue
+			}
 			handleHelloEvent(r, event)
 
 		case result := <-handshakeResults:
+			if quitting {
+				continue
+			}
 			if handleHandshakeResult(r, result) {
 				r.broadcastLSDB("")
 			}
 		case update := <-lsaUpdates:
-			if r.mergeLSAUpdate(update) {
+			accepted := update.Final && r.validFinalLSA(update)
+			if update.Final && !accepted {
+				fmt.Println("Rejected final LSAUPDATE from", update.Sender.SimulatedIP)
+			} else if r.mergeLSAUpdate(update) {
 				r.broadcastLSDB(update.Sender.SimulatedIP)
 			}
+			if update.Receipt != nil {
+				update.Receipt <- accepted
+			}
 		case event := <-peerControls:
-			event.Done <- r.handlePeerControl(event)
+			response := r.handlePeerControl(event)
+			if response.Accepted && event.Message.Type == MessageTypeLinkDown {
+				kept := waiting[:0]
+				for _, request := range waiting {
+					if r.attachmentCancelled(request.Request.Sender, request.Request.AttachmentID) {
+						request.Answer <- false
+					} else {
+						kept = append(kept, request)
+					}
+				}
+				waiting = kept
+				if pending != nil && r.attachmentCancelled(pending.Request.Sender, pending.Request.AttachmentID) {
+					pending.Answer <- false
+					pending, waiting = activateNext(waiting)
+				}
+			}
+			event.Done <- response
 		case result := <-controlResults:
 			if result.Request.Type == MessageTypeLinkDown {
+				pendingDisconnects--
 				if result.Accepted {
 					fmt.Println("Disconnect confirmed by", result.Neighbor.SimulatedIP)
 				} else {
@@ -70,14 +121,40 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 			} else {
 				r.handleWeightUpdateResult(result)
 			}
+			if quitting && totalToNotify == 0 && pendingOutgoing == 0 && pendingDisconnects == 0 {
+				fmt.Println("Router shutting down.")
+				return
+			}
+		case result := <-quitResults:
+			if result.Accepted {
+				fmt.Println("Disconnect confirmed by", result.Neighbor.SimulatedIP)
+			} else {
+				fmt.Printf("Peer cleanup unconfirmed for %s: %v\n", result.Neighbor.SimulatedIP, result.Err)
+			}
+			totalToNotify--
+			if totalToNotify <= 0 && pendingOutgoing == 0 && pendingDisconnects == 0 {
+				fmt.Println("Router shutting down.")
+				return
+			}
+		case <-quitDeadline:
+			fmt.Printf("Peer cleanup unconfirmed: %d notifications unfinished\n", totalToNotify+pendingOutgoing+pendingDisconnects)
+			fmt.Println("Router shutting down.")
+			return
 		case message := <-appMessages:
 			r.receiveAppMessage(message)
 		case input, ok := <-commandChan:
 			if !ok {
-				return
+				if !quitting {
+					return
+				}
+				commandChan = nil
+				continue
 			}
 			parts := strings.Fields(input)
 			if len(parts) == 0 {
+				continue
+			}
+			if quitting {
 				continue
 			}
 			switch strings.ToUpper(parts[0]) {
@@ -132,6 +209,7 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 					continue
 				}
 				fmt.Printf("Disconnected port %d from %s\n", port, neighbor.SimulatedIP)
+				pendingDisconnects++
 				r.launchPeerControl(ctx, neighbor, MessageTypeLinkDown, 0, controlResults)
 			case "START":
 				r.StartRequested = true
@@ -181,6 +259,62 @@ func runConsole(r *Router, input io.Reader, attachRequests chan PendingAttach, h
 					Type: MessageTypeApp, Sender: r.config, SourceIP: r.config.SimulatedIP,
 					DestinationIP: parts[1], Message: payload, HopsLeft: len(r.LSDB),
 				})
+			case "QUIT":
+				if err := prepareQuit(parts); err != nil {
+					fmt.Println(err)
+					continue
+				}
+				if quitting {
+					continue
+				}
+				quitting = true
+				if pending != nil {
+					pending.Answer <- false
+					pending = nil
+				}
+				for i := range waiting {
+					waiting[i].Answer <- false
+				}
+				waiting = nil
+
+				established, unestablished := r.removeAllLinks()
+				for _, link := range r.PendingLinks {
+					if link != nil {
+						unestablished = append(unestablished, *link)
+						pendingOutgoing++
+					}
+				}
+
+				fmt.Println("Broadcasting final LSAUPDATE")
+				totalToNotify = len(established) + len(unestablished)
+				if totalToNotify == 0 && pendingOutgoing == 0 && pendingDisconnects == 0 {
+					fmt.Println("Router shutting down.")
+					return
+				}
+
+				quitResults = make(chan PeerControlResult, totalToNotify)
+				quitDeadline = time.After(3 * NetworkTimeout)
+				finalLSAData, err := r.prepareFinalLSAUpdate()
+				if err != nil {
+					fmt.Println("Cannot encode final LSA:", err)
+				}
+
+				for _, neighbor := range established {
+					n := neighbor
+					go func() {
+						quitResults <- sendFinalDeparture(ctx, r.config, n, finalLSAData, &r.stats)
+					}()
+				}
+				for _, neighbor := range unestablished {
+					n := neighbor
+					go func() {
+						res := sendPeerControl(ctx, r.config, n, MessageTypeLinkDown, 0, &r.stats)
+						if !res.Accepted && ctx.Err() == nil {
+							res = sendPeerControl(ctx, r.config, n, MessageTypeLinkDown, 0, &r.stats)
+						}
+						quitResults <- res
+					}()
+				}
 			case "EXIT":
 				return
 			default:
@@ -251,6 +385,9 @@ func prepareAttach(r *Router, parts []string) (Link, int, error) {
 }
 
 func acceptIncomingAttach(r *Router, request AttachHelloRequest) bool {
+	if r.attachmentCancelled(request.Sender, request.AttachmentID) {
+		return false
+	}
 	slot := r.NextAvailablePort()
 	if slot == -1 {
 		fmt.Println("Router has 4 connections already established")

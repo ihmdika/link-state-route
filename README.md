@@ -81,6 +81,27 @@ attempt succeeds, `Peer cleanup unconfirmed ...` reports that remote cleanup is
 unknown; local cleanup remains complete. This explicit notification does not
 detect abrupt crashes or guarantee cleanup during permanent communication loss.
 
+Use `quit` to cleanly withdraw the router from the network and terminate its process.
+The quitting router clears its link slots and START requirements, revises its
+own LSA to contain only its self-entry with sequence incremented, and announces
+`Broadcasting final LSAUPDATE`. For each established neighbor, it delivers the
+final LSAUPDATE with a `final` marker and waits for an explicit `CONTROL_RESPONSE`
+from the peer's owner before sending `LINK_DOWN`. Acceptance follows packet and
+adjacency validation, LSDB handling and flood scheduling; socket closure is not
+confirmation. This orders final-departure LSA acceptance before adjacency withdrawal,
+avoiding premature rejection under `canReceiveFrom`. Each neighbor updates its
+LSDB, removes the incident link, revises its own LSA, and floods the revisions.
+Quitting also releases pending or queued attach decisions with rejection.
+Outgoing attaches are cancelled immediately using `LINK_DOWN` with their captured
+identity. The peer rejects matching prompts and remembers the cancellation for
+65 seconds (the attach decision/read window), rejecting delayed requests with
+that token while allowing new attachments. Expired cancellations are pruned on
+the next attach/cancellation event. The quitting owner drains outgoing attach results and any earlier disconnect
+notifications until completion or its 15-second deadline; unfinished work is reported as
+unconfirmed at that deadline. Closed stdin is disabled while cleanup proceeds.
+After all neighbor notifications are acknowledged or bounded timeouts elapse (maximum two
+attempts per neighbor), the router prints `Router shutting down.` and exits.
+
 Run `detect 192.168.1.100` on R1 to print the lowest-cost path. Each hop shows
 its link weight, for example `Path found: 192.168.1.1 -> (2) 192.168.1.100`.
 Unknown or unreachable destinations print `Path not found`.
@@ -121,6 +142,7 @@ go build -o bin/router ./cmd/router
 - `peer_control.go`: bounded weight/loss request transport and owner-side handling.
 - `update.go`: update validation, local weight revisions, and worker-result handling.
 - `disconnect.go`: disconnect validation and shared link withdrawal/slot cleanup.
+- `quit.go`: quit validation, whole-router link withdrawal, final departure LSA, and ordered neighbor teardown.
 
 The console owns links and the LSDB; socket workers report through channels.
 Message counters have a separate mutex because workers record completed I/O.
@@ -159,6 +181,7 @@ by five seconds. The outgoing worker also observes context cancellation and
 returns the original request/attachment with its result. An unconfirmed outcome
 after sending is reported as such; it does not prove the peer made no change.
 
-Graceful `quit` is not implemented yet. There is no heartbeat detection or
-final-LSA departure ordering. Weight updates require manual retry after failure;
-disconnect notifications retry once using the captured attachment identity.
+Graceful `quit` orders final LSAUPDATE delivery before LINK_DOWN adjacency
+notifications for each established peer. Weight updates require manual retry after failure;
+disconnect and quit notifications retry once using the captured attachment identity.
+There is no background heartbeat detection or guarantee during permanent communication loss.

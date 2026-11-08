@@ -43,6 +43,31 @@ type AttachResult struct {
 	Err      error
 }
 
+type attachmentIdentity struct {
+	Sender RouterConfig
+	ID     string
+}
+
+func (r *Router) attachmentCancelled(sender RouterConfig, id string) bool {
+	now := time.Now()
+	for key, expiry := range r.cancelledAttachments {
+		if !now.Before(expiry) {
+			delete(r.cancelledAttachments, key)
+		}
+	}
+	_, cancelled := r.cancelledAttachments[attachmentIdentity{sender, id}]
+	return cancelled
+}
+
+func (r *Router) cancelAttachment(sender RouterConfig, id string) {
+	r.attachmentCancelled(sender, id) // Prune expired cancellations before recording another.
+	if r.cancelledAttachments == nil {
+		r.cancelledAttachments = make(map[attachmentIdentity]time.Time)
+	}
+	// Cover the entire attach read/decision window, including an attach arriving after cancellation.
+	r.cancelledAttachments[attachmentIdentity{sender, id}] = time.Now().Add(AttachDecisionTimeout + NetworkTimeout)
+}
+
 func acceptConnections(listener net.Listener, localConfig RouterConfig, attachRequests chan PendingAttach, helloEvent chan HelloEvent, attachResults chan AttachResult, handshakeResults chan HandshakeResult, lsaUpdates chan LSAUpdate, appMessages chan AppMessage, peerControls chan PeerControlEvent, stats *messageStats) {
 	for {
 		conn, err := listener.Accept()
@@ -88,7 +113,11 @@ func handleConnection(conn net.Conn, attachRequests chan PendingAttach, helloEve
 			log.Println("Error parsing LSAUPDATE:", err)
 			return
 		}
-		lsaUpdates <- update
+		if update.Final {
+			receiveFinalLSA(conn, update, localConfig, lsaUpdates, stats)
+		} else {
+			lsaUpdates <- update
+		}
 		return
 	}
 	if message.Type == MessageTypeApp {
